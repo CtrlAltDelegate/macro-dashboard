@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import html
 import os
+import re
 import smtplib
 import ssl
 import sys
@@ -30,8 +31,9 @@ load_dotenv()
 import pandas as pd
 
 import config
-from brief_content import (FED_PATH_LABEL, borrowing_line, edition_date, fallback_lead, load_last_edition,
-                           previous_brief_day, rate_outlook, save_edition, split_readings, watchlist_items)
+from brief_content import (FED_PATH_LABEL, borrowing_line, build_watchlist, edition_date, fallback_lead, is_fund,
+                           load_last_edition, previous_brief_day, rate_outlook, save_edition, split_readings,
+                           watchlist_quiet_line)
 from models import (SCORE_BASIS, SCORE_YEARS, Signal, collect_signals, compute_risk_model, compute_risk_thermostat,
                     risk_zone, warmup_start, yoy_fetch_start)
 from models.macro_risk import PILLARS
@@ -99,7 +101,8 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
     """Fetch data, work out what is new since the last edition, interpret it and (optionally) build the PDF."""
     from data import (fetch_valuation_data, fetch_macro_risk_data, fetch_yield_curve_data,
                       fetch_liquidity_data, fetch_model_input_series, fetch_recession_periods,
-                      fetch_rotation_ladder_data, fetch_brief_series, fetch_closes, fetch_fed_path)
+                      fetch_rotation_ladder_data, fetch_brief_series, fetch_closes, fetch_fed_path,
+                      fetch_profiles)
     from ai_summary import generate_brief_interpretation
 
     if not config.FRED_API_KEY:
@@ -118,6 +121,8 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
     fed_path = fetch_fed_path(day)
     names = config.watchlist()
     prices = fetch_closes(list(names), prices_from, private=True)
+    profiles = fetch_profiles(list(names))
+    kinds = {t: p.get("type", "") for t, p in profiles.items()}
 
     start = pd.Timestamp(obs_start) if obs_start else None
     risk_df = risk_full[risk_full.index >= start] if start is not None else risk_full
@@ -132,13 +137,18 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
                         model_inputs=model_inputs, thermo=thermo),
         extra, markets, fed_path)
     readings = split_readings(signals, since, last["readings"] if last else None)
-    watch = watchlist_items(prices, names, since)
+    watch = build_watchlist(prices, names, since, kinds)
     path_now = _last(fed_path[1])
     outlook = rate_outlook((fed_path[0], path_now) if path_now is not None else None, _last(extra.get("DFF")))
 
     try:
-        from news import fetch_recent_macro_news, rank_macro_relevance
-        headlines = rank_macro_relevance(fetch_recent_macro_news(max_articles=12, max_age_days=7), max_return=5)
+        from news import brief_filter, fetch_recent_macro_news, rank_macro_relevance
+        sectors = {"Crypto" if kinds.get(t) == "CRYPTOCURRENCY" or t.endswith("-USD") else
+                   profiles.get(t, {}).get("sector", "") for t in names}
+        companies = {n for t, n in names.items() if not is_fund(n, kinds.get(t, ""))}
+        headlines = rank_macro_relevance(
+            fetch_recent_macro_news(max_articles=12, max_age_days=7, keep=brief_filter(sectors, companies)),
+            max_return=5)
     except Exception as e:
         print(f"Headlines unavailable: {e}", file=sys.stderr)
         headlines = []
@@ -148,22 +158,24 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
         ai = generate_brief_interpretation({
             "since": f"{since:%Y-%m-%d}",
             "macro_risk": dict(snap["rows"]), "how_to_read_macro_risk": SCORE_NOTE,
-            "moved": readings["moved"], "unchanged": readings["unchanged"],
-            "background_monthly": readings["background"], "rate_outlook": outlook,
-            "watchlist": [{k: v for k, v in w.items() if k != "rank"} for w in watch],
+            "moved": readings["moved"], "new_reading_same_value": readings["same"],
+            "no_new_data": [{"signal": r["signal"], "last_reading": f"{r['now']}, dated {r['as_of']}"}
+                            for r in readings["stale"] + readings["background"]],
+            "rate_outlook": outlook, "watchlist": {k: watch[k] for k in ("flagged", "funds", "also")},
         }, headlines, day.date().isoformat())
         ai_error = ai.get("_error") if ai else None
         if ai_error:
             print(f"AI interpretation failed: {ai_error}", file=sys.stderr)
         lead = ai if ai and not ai_error else fallback_lead(
-            readings["moved"], readings["unchanged"], snap.get("score"), snap.get("zone"))
+            readings["moved"], readings["same"], snap.get("score"), snap.get("zone"))
 
     brief = {
         "date": day.date().isoformat(),
         "since": since,
         "snapshot": snap,
         "moved": readings["moved"],
-        "unchanged": readings["unchanged"],
+        "same": readings["same"],
+        "stale": readings["stale"],
         "watchlist": watch,
         "rates": " ".join(x for x in (outlook, borrowing_line(_last(extra.get("DPRIME")))) if x),
         "headlines": headlines,
@@ -219,7 +231,7 @@ def _build_pdf(brief, lookback, val_full, risk_full, risk_df, yield_df, liquidit
         "lead": lead_sections(brief),
         "snapshot": {"extra": brief["snapshot"]["rows"]},
         "radar_fig": build_macro_radar_chart(risk_df, liquidity_full, yield_df, thermo),
-        "macro_drivers": brief["headlines"],
+        "macro_drivers": [{**a, "summary": ""} for a in linked_headlines(brief)],
         "changes_since": f"{brief['since']:%a %b} {brief['since'].day}",
         "changes": brief["moved"],
         "unchanged": unchanged_line(brief),
@@ -262,15 +274,27 @@ def lead_sections(brief: dict) -> list[tuple[str, str]]:
 
 
 def unchanged_line(brief: dict) -> str:
-    """Everything that did not move, in one line. Skipped when nothing moved: the lead already says so."""
-    if not brief["moved"] or not brief["unchanged"]:
+    """Everything that did not move, in one line, with old readings dated. Skipped when nothing moved: the lead
+    already says so."""
+    if not brief["moved"]:
         return ""
-    return "Unchanged or no new data: " + "; ".join(f"{u['signal']}: {u['now']}" for u in brief["unchanged"]) + "."
+    parts = []
+    if brief["same"]:
+        parts.append("New reading, same value: " + "; ".join(f"{u['signal']}: {u['now']}" for u in brief["same"]) + ".")
+    if brief["stale"]:
+        def dated(u: dict) -> str:
+            day = pd.Timestamp(u["as_of"])
+            return f"{u['signal']}: {u['now']}" + ("" if "week ended" in u["signal"] else f" ({day:%b} {day.day})")
+        parts.append("No new data since the last edition: " + "; ".join(dated(u) for u in brief["stale"]) + ".")
+    return " ".join(parts)
 
 
-def _watch_quiet(brief: dict) -> str:
-    return "; ".join(f"{w['signal']} {w['now']}" + (f" ({w['week']} on the week)" if w.get("week") else "")
-                     for w in brief["watchlist"] if not w["relevant"])
+def linked_headlines(brief: dict) -> list[dict]:
+    """The headlines the interpretation used; without AI, the top three. Shown as links only."""
+    if not brief["lead_is_ai"]:
+        return brief["headlines"][:3]
+    used = {int(n) for n in re.findall(r"\d+", brief["lead"].get("headlines_used", ""))}
+    return [a for i, a in enumerate(brief["headlines"], 1) if i in used]
 
 
 def render_text(brief: dict) -> str:
@@ -278,13 +302,12 @@ def render_text(brief: dict) -> str:
     out += [f"{k}: {v}" for k, v in brief["snapshot"]["rows"][:1]] + [""]
     for title, text in lead_sections(brief):
         out += [title.upper(), text, ""]
-    if brief["watchlist"]:
+    watch, quiet_line = brief["watchlist"], watchlist_quiet_line(brief["watchlist"])
+    if watch["flagged"] or watch["funds"] or quiet_line:
         out.append("WATCHLIST")
         out += [f"- {w['signal']}: {w['now']} ({w['change']} since {_since_text(brief)}; {w['week']} on the week) "
-                "- bigger move than usual" for w in brief["watchlist"] if w["relevant"]]
-        if _watch_quiet(brief):
-            out.append(f"- Normal range: {_watch_quiet(brief)}")
-        out.append("")
+                f"- {w['why']}" for w in watch["flagged"]]
+        out += [f"- {line}" for line in (watch["funds"], quiet_line) if line] + [""]
     if brief["moved"]:
         out.append(f"WHAT MOVED SINCE {_since_text(brief).upper()}")
         for m in brief["moved"]:
@@ -298,14 +321,9 @@ def render_text(brief: dict) -> str:
     if brief["snapshot"]["rows"]:
         out.append("ABOUT THE SCORE")
         out += [f"- {k}: {v}" for k, v in brief["snapshot"]["rows"][1:]] + [f"- {SCORE_NOTE}", ""]
-    if brief["headlines"]:
-        out.append("HEADLINES")
-        for a in brief["headlines"]:
-            out.append(f"- {a.get('title', '')} ({a.get('source', '')}, {a.get('date', '')})")
-            if a.get("summary"):
-                out.append(f"  {a['summary']}")
-            if a.get("link"):
-                out.append(f"  {a['link']}")
+    if linked_headlines(brief):
+        out.append("HEADLINE LINKS")
+        out += [f"- {a.get('title', '')} ({a.get('source', '')}): {a.get('link', '')}" for a in linked_headlines(brief)]
         out.append("")
     out.append(FOOTER)
     return "\n".join(out)
@@ -327,14 +345,17 @@ def render_html(brief: dict) -> str:
     parts += [f"<p><b>{e(k)}:</b> {e(v)}</p>" for k, v in brief["snapshot"]["rows"][:1]]
     for title, text in lead_sections(brief):
         parts += [f"<h3>{e(title)}</h3>", "<p>" + "<br>".join(e(x) for x in text.splitlines()) + "</p>"]
-    if brief["watchlist"]:
+    watch, quiet_line = brief["watchlist"], watchlist_quiet_line(brief["watchlist"])
+    if watch["flagged"] or watch["funds"] or quiet_line:
         parts.append("<h3>Watchlist</h3>")
-        big = [w for w in brief["watchlist"] if w["relevant"]]
-        if big:
-            parts.append(table(["Bigger moves than usual", "Now", "Since last edition", "Past week"],
-                               [([w["signal"], w["now"], w["change"], w["week"]], False, False) for w in big]))
-        if _watch_quiet(brief):
-            parts.append(f"<p style='{quiet}'>Normal range: {e(_watch_quiet(brief))}</p>")
+        if watch["flagged"]:
+            parts.append(table(["Bigger moves", "Now", "Since last edition", "Past week", "Why"],
+                               [([w["signal"], w["now"], w["change"], w["week"], w["why"]], False, False)
+                                for w in watch["flagged"]]))
+        if watch["funds"]:
+            parts.append(f"<p>{e(watch['funds'])}</p>")
+        if quiet_line:
+            parts.append(f"<p style='{quiet}'>{e(quiet_line)}</p>")
     if brief["moved"]:
         parts.append(f"<h3>What moved since {e(_since_text(brief))}</h3>")
         parts.append(table(["Reading", "Now", "Change", "Past week", "vs. typical", "Direction", "What it is"], [
@@ -347,11 +368,10 @@ def render_html(brief: dict) -> str:
     if brief["snapshot"]["rows"]:
         more = "".join(f"{e(k)}: {e(v)}<br>" for k, v in brief["snapshot"]["rows"][1:])
         parts.append(f"<h3>About the score</h3><p style='color:#555;font-size:13px'>{more}{e(SCORE_NOTE)}</p>")
-    if brief["headlines"]:
-        items = "".join(
-            f"<li><a href='{e(a.get('link', ''))}'>{e(a.get('title', ''))}</a> ({e(a.get('source', ''))}, "
-            f"{e(a.get('date', ''))})<br>{e(a.get('summary', ''))}</li>" for a in brief["headlines"])
-        parts += ["<h3>Headlines</h3>", f"<ul>{items}</ul>"]
+    if linked_headlines(brief):
+        items = "".join(f"<li><a href='{e(a.get('link', ''))}'>{e(a.get('title', ''))}</a> ({e(a.get('source', ''))})"
+                        "</li>" for a in linked_headlines(brief))
+        parts += ["<h3>Headline links</h3>", f"<ul>{items}</ul>"]
     parts.append(f"<p style='color:#888'>{e(FOOTER)}</p>")
     return "<html><body style='font-family:Arial,sans-serif;font-size:14px'>" + "".join(parts) + "</body></html>"
 

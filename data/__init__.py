@@ -14,6 +14,7 @@ from .fred_data import (
 )
 from .market_data import (
     fetch_closes,
+    fetch_profiles,
     fetch_fed_path,
     fetch_rotation_ladder_data,
     fetch_market_ratios,
@@ -25,6 +26,7 @@ from .market_data import (
 __all__ = [
     "fetch_brief_series",
     "fetch_closes",
+    "fetch_profiles",
     "fetch_fed_path",
     "fetch_fred_series",
     "fetch_valuation_data",

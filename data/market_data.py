@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pandas as pd
 import yfinance as yf
@@ -38,8 +40,9 @@ def _download(tickers: list[str], start: str | None) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-def _extract_closes(data: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
-    """Return a DataFrame of Close prices with one column per ticker (only tickers that came back)."""
+def _extract_closes(data: pd.DataFrame, tickers: list[str], *, fill: bool = True) -> pd.DataFrame:
+    """Return a DataFrame of Close prices with one column per ticker (only tickers that came back).
+    fill=False leaves gaps: with crypto in the mix, filling would invent weekend and holiday prices for stocks."""
     if data is None or data.empty:
         return pd.DataFrame()
     if isinstance(data.columns, pd.MultiIndex):
@@ -57,7 +60,10 @@ def _extract_closes(data: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
     if isinstance(close_df, pd.Series):
         close_df = close_df.to_frame(tickers[0])
     available = [t for t in tickers if t in close_df.columns]
-    return close_df[available].ffill().dropna(how="all") if available else pd.DataFrame()
+    if not available:
+        return pd.DataFrame()
+    close_df = close_df[available]
+    return (close_df.ffill() if fill else close_df).dropna(how="all")
 
 
 def fetch_bitcoin_yfinance(start: str | None = None) -> pd.Series:
@@ -78,29 +84,50 @@ def fetch_bitcoin_data(observation_start: str | None = None) -> pd.Series:
     return fetch_bitcoin_yfinance(start=observation_start)
 
 
-def fetch_closes(tickers: list[str], start: str | None = None, *, private: bool = False) -> dict[str, pd.Series]:
-    """{ticker: daily closes} for the tickers that came back. One failing ticker doesn't affect the others.
-
-    private=True keeps ticker names out of the logs: GitHub Actions logs are readable by anyone on a public repo.
-    """
+@contextmanager
+def _quiet(private: bool):
+    """Keep ticker names out of the logs: GitHub Actions logs are readable by anyone on a public repo."""
     yf_log = logging.getLogger("yfinance")
     level, own_disabled = yf_log.level, log.disabled
     if private:
         yf_log.setLevel(logging.CRITICAL + 1)
         log.disabled = True
     try:
-        closes = _download(tickers, start)
+        yield
+    finally:
+        yf_log.setLevel(level)
+        log.disabled = own_disabled
+
+
+def fetch_closes(tickers: list[str], start: str | None = None, *, private: bool = False) -> dict[str, pd.Series]:
+    """{ticker: closes on the days it actually traded} for the tickers that came back. One failing ticker doesn't
+    affect the others. private=True keeps names out of the logs."""
+    with _quiet(private):
+        data = _download(tickers, start)
         out = {}
         for t in tickers:
-            one = _extract_closes(closes, [t])
+            one = _extract_closes(data, [t], fill=False)
             if t in one.columns and not one[t].dropna().empty:
                 s = one[t].dropna()
                 s.index = pd.DatetimeIndex(s.index).tz_localize(None).normalize()
                 out[t] = s
         return out
-    finally:
-        yf_log.setLevel(level)
-        log.disabled = own_disabled
+
+
+def fetch_profiles(tickers: list[str]) -> dict[str, dict[str, str]]:
+    """{ticker: {"type": "ETF" | "MUTUALFUND" | "EQUITY" | "CRYPTOCURRENCY", "sector": ...}}; {} for any that fail.
+    Always private: used for the watchlist."""
+    def one(ticker: str) -> dict[str, str]:
+        try:
+            info = yf.Ticker(ticker).info or {}
+            return {"type": info.get("quoteType") or "", "sector": info.get("sector") or ""}
+        except Exception:
+            return {}
+
+    if not tickers:
+        return {}
+    with _quiet(True), ThreadPoolExecutor(max_workers=6) as pool:
+        return dict(zip(tickers, pool.map(one, tickers)))
 
 
 _FUTURES_MONTHS = "FGHJKMNQUVXZ"
