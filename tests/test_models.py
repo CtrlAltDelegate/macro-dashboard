@@ -18,13 +18,16 @@ from models import (
 )
 
 
+from models.thermostat import SCORE_WINDOW  # noqa: E402
+
+
 def mixed_frequency_risk_frame(seed: int = 0) -> pd.DataFrame:
     """Risk pillars at their real frequencies, merged without forward-filling (like data.fred_data)."""
     rng = np.random.default_rng(seed)
-    days = pd.bdate_range("2010-01-01", "2026-10-09")
-    months = pd.date_range("2010-01-01", "2026-09-01", freq="MS")
-    weeks = pd.date_range("2010-01-06", "2026-10-07", freq="W-WED")
-    quarters = pd.date_range("2010-01-01", "2026-07-01", freq="QS")
+    days = pd.bdate_range("2000-01-01", "2026-10-09")
+    months = pd.date_range("2000-01-01", "2026-09-01", freq="MS")
+    weeks = pd.date_range("2000-01-06", "2026-10-07", freq="W-WED")
+    quarters = pd.date_range("2000-01-01", "2026-07-01", freq="QS")
     infl = 0.03 + rng.normal(0, 0.002, len(months)).cumsum() * 0.05
     return pd.DataFrame({
         "GDP": pd.Series(15000 * np.cumprod(1 + 0.005 + rng.normal(0, 0.003, len(quarters))), index=quarters),
@@ -32,7 +35,7 @@ def mixed_frequency_risk_frame(seed: int = 0) -> pd.DataFrame:
         "INFLATION": pd.Series(220 * np.cumprod(1 + infl / 12), index=months),
         "CREDIT_TIGHTENING": pd.Series(rng.normal(0, 0.05, len(weeks)).cumsum() * 0.2 - 0.4, index=weeks),
         "LIQUIDITY": pd.Series(3e6 * np.cumprod(1 + 0.001 + rng.normal(0, 0.003, len(weeks))), index=weeks),
-        "CREDIT_STRESS": pd.Series(4 + np.abs(rng.normal(0, 0.05, len(days)).cumsum()) * 0.1, index=days),
+        "CREDIT_SCORE": pd.Series(4 + np.abs(rng.normal(0, 0.05, len(days)).cumsum()) * 0.1, index=days),
     }).dropna(how="all")
 
 
@@ -73,7 +76,7 @@ def test_inflation_pillar_is_not_biased_by_trending_price_level():
 def test_warmup_makes_display_window_complete_and_matches_full_history():
     df = mixed_frequency_risk_frame()
     start = "2021-10-14"
-    assert warmup_start(start) == "2016-10-14"
+    assert warmup_start(start) == "2007-10-14"
     assert warmup_start(None) is None
     fetched = df[df.index >= pd.Timestamp(warmup_start(start))]
     comp, thermo = compute_risk_model(fetched, start)
@@ -94,9 +97,19 @@ def test_missing_pillar_is_averaged_out_not_counted_as_zero():
 def test_thermostat_matches_reference_percentile():
     comp = compute_macro_risk_composite(mixed_frequency_risk_frame())
     fast = compute_risk_thermostat(comp)
-    roll = comp.rolling(pd.Timedelta(days=365), min_periods=60)
+    roll = comp.rolling(SCORE_WINDOW, min_periods=60)
     slow = roll.apply(lambda x: (x.iloc[-1] > x).mean() * 100, raw=False).dropna().clip(0, 100)
     pd.testing.assert_series_equal(fast, slow.loc[fast.index], check_names=False, atol=1e-9)
+
+
+def test_ten_year_score_does_not_saturate_like_a_one_year_score():
+    """Risk creeping up all year pins a 1-year percentile at the top; against a past crisis it is still middling."""
+    idx = pd.bdate_range("2014-01-01", "2026-01-01")
+    comp = pd.Series(np.sin(np.arange(len(idx)) / 40) * 0.2, index=idx)
+    comp["2020-01-01":"2022-06-01"] += 3                                  # long stress period
+    comp["2025-01-01":] = np.linspace(-0.5, 0.5, len(comp["2025-01-01":]))
+    assert compute_risk_thermostat(comp, pd.Timedelta(days=365)).iloc[-1] > 99
+    assert 50 < compute_risk_thermostat(comp).iloc[-1] < 85
 
 
 # ---------- zones

@@ -45,6 +45,15 @@ jobs:
       - name: Install dependencies
         if: steps.gate.outputs.run == 'true'
         run: pip install -r requirements.txt
+      # What the last edition reported, so this one shows only what is new. Never blocks the email.
+      - name: Restore last edition's readings
+        if: steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: cache/brief_state.json
+          key: brief-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: brief-state-
       - name: Build and send brief
         if: steps.gate.outputs.run == 'true'
         env:
@@ -53,7 +62,16 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           BRIEF_TO: ${{ secrets.BRIEF_TO }}
+          # Private tickers. Left out of dry runs, whose output is a publicly downloadable artifact.
+          WATCHLIST: ${{ !inputs.dry_run && secrets.WATCHLIST || '' }}
         run: python send_brief.py ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Remember this edition's readings
+        if: steps.gate.outputs.run == 'true' && !inputs.dry_run && hashFiles('cache/brief_state.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache/brief_state.json
+          key: brief-state-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload dry-run output
         if: steps.gate.outputs.run == 'true' && inputs.dry_run
         uses: actions/upload-artifact@v4

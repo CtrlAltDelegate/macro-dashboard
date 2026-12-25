@@ -13,11 +13,11 @@ Four tabs, plus a readout strip, optional AI interpretation, Macro Drivers headl
 - **Macro (Core)** — model-input cards grouped by theme (rates & inflation, growth & labor, liquidity & credit, market stress & breadth), each with its 1Y change and the date of the latest observation. Includes the Sahm rule, 10Y breakeven inflation, 10Y term premium, 30Y mortgage rate, building permits, bank lending standards, IG spread, VIX, the broad dollar, copper/gold and equal-/cap-weight S&P 500. Charts are laid out two per row, with descriptions under "About this chart":
   1. Global Liquidity — Fed balance sheet (WALCL) YoY %, plus **net liquidity** (WALCL − Treasury General Account − reverse repo)
   2. Stock Market Pressure — `((SPX/UNRATE²) × CPI inflation (YoY) × FEDFUNDS) / M2`; 100 = average over the lookback
-  3. Economic Risk Index — average of six pillar z-scores (3-year window), each oriented so higher = worse: real GDP growth, 1-year change in unemployment, CPI inflation, NFCI, Fed balance-sheet growth and HY spread; plus its 1-month ROC. Computed with 5 years of extra history so the start of every lookback is warmed up
+  3. Economic Risk Index — average of six pillar z-scores (3-year window), each oriented so higher = worse: real GDP growth, 1-year change in unemployment, CPI inflation, NFCI, Fed balance-sheet growth and the Baa corporate spread (FRED only serves ~3 years of the HY spread, too short for a 10-year score); plus its 1-month ROC. Computed with 14 years of extra history so the start of every lookback is warmed up
   4. Yield Curve (10Y – 3M and 10Y – 2Y) + 90-day momentum
   5. Financial Conditions (Chicago Fed NFCI)
   6. Credit Spreads (ICE BofA high-yield and investment-grade OAS)
-  7. Market Risk Level (0–100) — 1-year rolling percentile of the risk composite, in six zones (Very Low → Extreme) shared by every tab
+  7. Market Risk Level (0–100) — percentile of the risk composite vs. the last 10 years, in six zones (Very Low → Extreme) shared by every tab
 
   Time-series charts shade NBER recessions (FRED `USREC`; NBER announces dates with a lag).
 - **Markets** — WTI oil (optional YoY / CPI YoY overlay), Bitcoin (optional liquidity / real-yield overlays), BTC weekly WMAs and a log-regression "rainbow". BTC metrics use full history; charts follow the lookback. **Growth & Breadth** charts copper/gold (growth vs. safety) and RSP/SPY (market breadth).

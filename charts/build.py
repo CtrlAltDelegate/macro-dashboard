@@ -570,7 +570,8 @@ def build_credit_spreads_chart(
     for y, label in [(3, "Calm"), (5, "Stress rising"), (7, "High stress")]:  # HY reference levels
         fig.add_hline(y=y, line_dash="dash", line_color="rgba(139, 148, 158, 0.7)", line_width=1)
     _add_event_markers(fig, show_event_markers)
-    apply_theme(fig, "Credit Spreads (High Yield & Investment Grade OAS)", height=380)
+    kinds = "High Yield & Investment Grade" if ig_series is not None else "High Yield"
+    apply_theme(fig, f"Credit Spreads ({kinds} OAS)", height=380)
     return fig
 
 

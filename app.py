@@ -959,7 +959,7 @@ with tab_macro:
             title="Economic Risk Index",
             about="Average of six risk pillars, each a 3-year z-score oriented so higher = worse: real GDP growth, "
                   "the 1-year change in unemployment, CPI inflation, financial conditions (NFCI), Fed balance-sheet growth "
-                  "and the high-yield spread. The ROC line is the 1-month change — sharp rises often precede market stress.",
+                  "and the Baa corporate bond spread. The ROC line is the 1-month change — sharp rises often precede market stress.",
             fig=build_macro_risk_chart(risk_df, overlay_series=overlay_risk, show_event_markers=show_event_markers, composite=composite_series),
             key="macro_risk", png_name="03_economic_risk_index.png",
             missing="Not enough macro risk data.",
@@ -990,7 +990,7 @@ with tab_macro:
         ),
         dict(
             title="Market Risk Level (0–100)",
-            about="1-year percentile of the Economic Risk Index: where today's reading sits relative to the past year. "
+            about="10-year percentile of the Economic Risk Index: where today's reading sits relative to the last 10 years. "
                   "Lines mark the zone boundaries (Very Low → Extreme) used across the dashboard.",
             fig=build_thermostat_chart(risk_df, overlay_series=overlay_risk, show_event_markers=show_event_markers, thermo=thermo_series),
             key="thermo", png_name="07_market_risk_level.png",

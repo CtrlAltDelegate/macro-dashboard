@@ -78,6 +78,43 @@ def fetch_bitcoin_data(observation_start: str | None = None) -> pd.Series:
     return fetch_bitcoin_yfinance(start=observation_start)
 
 
+def fetch_closes(tickers: list[str], start: str | None = None, *, private: bool = False) -> dict[str, pd.Series]:
+    """{ticker: daily closes} for the tickers that came back. One failing ticker doesn't affect the others.
+
+    private=True keeps ticker names out of the logs: GitHub Actions logs are readable by anyone on a public repo.
+    """
+    yf_log = logging.getLogger("yfinance")
+    level, own_disabled = yf_log.level, log.disabled
+    if private:
+        yf_log.setLevel(logging.CRITICAL + 1)
+        log.disabled = True
+    try:
+        closes = _download(tickers, start)
+        out = {}
+        for t in tickers:
+            one = _extract_closes(closes, [t])
+            if t in one.columns and not one[t].dropna().empty:
+                s = one[t].dropna()
+                s.index = pd.DatetimeIndex(s.index).tz_localize(None).normalize()
+                out[t] = s
+        return out
+    finally:
+        yf_log.setLevel(level)
+        log.disabled = own_disabled
+
+
+_FUTURES_MONTHS = "FGHJKMNQUVXZ"
+
+
+def fetch_fed_path(today: pd.Timestamp, months_ahead: int = 12) -> tuple[str, pd.Series]:
+    """Fed funds rate priced by futures about a year out: ("Dec 2027", rate in %). Empty Series if unavailable.
+    A 30-day Fed funds contract settles at 100 minus that month's average rate."""
+    month = (today.to_period("M") + months_ahead).to_timestamp()
+    ticker = f"ZQ{_FUTURES_MONTHS[month.month - 1]}{month:%y}.CBT"
+    closes = fetch_closes([ticker], (today - pd.DateOffset(years=1)).date().isoformat())
+    return f"{month:%b %Y}", 100 - closes.get(ticker, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
+
+
 def fetch_index_history(ticker: str, period: str = "max", interval: str = "1d") -> pd.Series:
     """Long-history daily close for an index ticker (e.g. ^GSPC, ^IXIC) via Yahoo Finance.
     Used for algorithmic bear-market detection, which needs full history rather than the

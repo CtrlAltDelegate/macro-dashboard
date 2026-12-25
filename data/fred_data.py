@@ -86,6 +86,12 @@ def fetch_liquidity_data(observation_start: str | None = None) -> pd.DataFrame:
     return df
 
 
+def fetch_brief_series(observation_start: str | None = None) -> dict[str, pd.Series]:
+    """Extra series for the emailed brief (config.FRED_BRIEF); empty Series for any that fail."""
+    df = _fetch_frame(config.FRED_BRIEF, observation_start)
+    return {sid: df[sid].dropna() if sid in df.columns else _empty() for sid in config.FRED_BRIEF}
+
+
 def fetch_oil_data(observation_start: str | None = None) -> pd.DataFrame:
     """Fetch WTI spot oil (DCOILWTICO) for Markets tab."""
     s = _fetch_single(config.FRED_OIL, observation_start)

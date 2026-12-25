@@ -40,6 +40,14 @@ def test_pdf_has_snapshot_changes_and_charts():
     assert "playwright" not in text.lower()
 
 
+def test_pdf_puts_interpretation_before_numbers():
+    text = _text(build_dashboard_pdf([{
+        "type": "summary", "lead": [("What it means", "Lenders are warier.")], "changes_since": "Tue Oct 13",
+        "changes": [{"signal": "HY OAS", "now": "4.25%", "change": "+12bp"}], "unchanged": "Unchanged: VIX 16.0.",
+    }], report_date="2026-10-16"))
+    assert text.index("Lenders are warier.") < text.index("+12bp") < text.index("Unchanged: VIX")
+
+
 def test_pdf_without_changes_or_charts_still_builds():
     text = _text(build_dashboard_pdf([{"type": "summary", "snapshot": {}}], report_date="2026-10-16"))
     assert "Macro Intelligence Brief" in text and "What changed" not in text

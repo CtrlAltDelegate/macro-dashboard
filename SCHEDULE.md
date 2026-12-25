@@ -79,8 +79,10 @@ Edit the task in Task Scheduler → **Triggers** → change days or time. To use
 # Emailed Macro Brief (GitHub Actions, Mon/Wed/Fri)
 
 `.github/workflows/brief.yml` runs `send_brief.py` at 5 AM Eastern (year round, DST handled) every Mon/Wed/Fri,
-in the cloud, so your PC doesn't need to be on. The email body holds the whole brief as text (snapshot,
-what changed since the previous brief, AI interpretation, headlines); the PDF with charts is attached.
+in the cloud, so your PC doesn't need to be on. The email body holds the whole brief as text: interpretation
+first, then the watchlist, what moved since the previous edition, and headlines. The PDF with charts is attached.
+Each edition records what it reported (in the GitHub Actions cache), so the next one shows only what is new; if that
+record is missing, typical release delays are used instead.
 Subject: `[Macro Brief] YYYY-MM-DD - Macro Risk NN/100 (Zone)`.
 
 ## One-time setup
@@ -93,6 +95,8 @@ Subject: `[Macro Brief] YYYY-MM-DD - Macro Risk NN/100 (Zone)`.
    - `SMTP_USER`: the Gmail address that sends
    - `SMTP_PASSWORD`: the App Password from step 1
    - `BRIEF_TO`: where the brief goes
+   - `WATCHLIST` (optional): extra tickers to track, e.g. `AAPL=Apple, MSFT=Microsoft`. Price moves only; never put
+     holdings here. As a secret it stays out of this public repo, and dry runs leave it out of their public output.
 3. **Test**: Actions tab → macro-brief → Run workflow. Tick "dry run" to build without sending and download
    the `.eml` from the run's artifacts, or leave it unticked to send a real email now.
 

@@ -81,7 +81,8 @@ FRED_MACRO_RISK = {
     "INFLATION": "CPIAUCSL",           # CPI
     "CREDIT_TIGHTENING": "NFCI",       # Chicago Fed NFCI
     "LIQUIDITY": "WALCL",              # Fed balance sheet (total assets)
-    "CREDIT_STRESS": "BAMLH0A0HYM2",   # ICE BofA US HY OAS
+    "CREDIT_STRESS": "BAMLH0A0HYM2",   # ICE BofA US HY OAS: shown as a reading; FRED only serves ~3 years of it
+    "CREDIT_SCORE": "BAA10Y",          # Moody's Baa minus 10Y Treasury (daily since 1986): credit input to the score
 }
 
 # Chart 3 — Yield curve (10Y – 3M spread, plus 10Y – 2Y)
@@ -154,6 +155,32 @@ FRED_MODEL_INPUTS = {
     "PERMIT": "New private housing units authorized by building permits (thousands, SAAR)",
     "MORTGAGE30US": "30-year fixed mortgage rate (weekly)",
 }
+
+# Emailed brief only: FRED series beyond the ones above
+FRED_BRIEF = {
+    "DFII10": "DFII10",          # 10-Year TIPS (real) yield
+    "DPRIME": "DPRIME",          # Bank prime loan rate
+    "DFF": "DFF",                # Effective Fed funds rate
+    "DCOILWTICO": "DCOILWTICO",  # WTI spot (fallback when Yahoo futures are unavailable)
+}
+# Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
+BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
+
+# Tickers the brief tracks: price moves only, never holdings. This repo is public, so keep personal tickers out of
+# it: put them in the WATCHLIST secret / .env as "TICKER=Name, TICKER, ..." and they are added to these defaults.
+DEFAULT_WATCHLIST = {"BTC-USD": "Bitcoin", "ETH-USD": "Ethereum"}
+
+
+def watchlist() -> dict[str, str]:
+    """{Yahoo ticker: display name}: the defaults plus the private WATCHLIST setting."""
+    out = dict(DEFAULT_WATCHLIST)
+    for item in get_secret("WATCHLIST").replace("\n", ",").split(","):
+        ticker, _, name = item.partition("=")
+        ticker = ticker.strip().upper()
+        if ticker:
+            out[ticker] = name.strip() or out.get(ticker, ticker)
+    return out
+
 
 # AI interpretation (optional): Anthropic Claude (CLAUDE_API_KEY or ANTHROPIC_API_KEY)
 CLAUDE_API_KEY = get_secret("CLAUDE_API_KEY") or get_secret("ANTHROPIC_API_KEY")

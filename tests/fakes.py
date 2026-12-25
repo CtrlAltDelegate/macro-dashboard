@@ -28,6 +28,9 @@ FRED_SERIES = {
     "WTREGEN": ("W-WED", lambda n: 700000 + 150000 * np.sin(np.arange(n) / 9)),  # millions USD
     "RRPONTSYD": ("B", lambda n: np.clip(2200 * np.sin(np.arange(n) / 900), 0, None)),  # billions USD
     "BAMLH0A0HYM2": ("B", lambda n: 3.5 + np.cos(np.arange(n) / 120)),
+    "BAA10Y": ("B", lambda n: 2.0 + 0.6 * np.cos(np.arange(n) / 120)),
+    "DPRIME": ("B", lambda n: np.full(n, 7.25)),
+    "DFF": ("D", lambda n: np.full(n, 4.14)),
     "BAMLC0A0CM": ("B", lambda n: 1.1 + 0.2 * np.cos(np.arange(n) / 120)),
     "DGS10": ("B", lambda n: np.full(n, 4.1)),
     "DGS3MO": ("B", lambda n: np.linspace(5.4, 3.9, n)),

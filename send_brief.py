@@ -6,8 +6,8 @@ attachments); the PDF with charts is attached as a backup for humans. Subject is
 "[Macro Brief] YYYY-MM-DD ..." so it is easy to filter on.
 
 Env (or .env): FRED_API_KEY, CLAUDE_API_KEY (optional: no AI section without it),
-SMTP_USER, SMTP_PASSWORD (Gmail App Password), BRIEF_TO; optional SMTP_HOST (smtp.gmail.com),
-SMTP_PORT (465), BRIEF_FROM (defaults to SMTP_USER).
+SMTP_USER, SMTP_PASSWORD (Gmail App Password), BRIEF_TO; optional WATCHLIST
+(private tickers, see config.py), SMTP_HOST (smtp.gmail.com), SMTP_PORT (465), BRIEF_FROM (defaults to SMTP_USER).
 
     python send_brief.py             # build and send
     python send_brief.py --dry-run   # build, write exports/brief/<date>.eml + .html, don't send
@@ -30,31 +30,27 @@ load_dotenv()
 import pandas as pd
 
 import config
+from brief_content import (FED_PATH_LABEL, borrowing_line, edition_date, fallback_lead, load_last_edition,
+                           previous_brief_day, rate_outlook, save_edition, split_readings, watchlist_items)
+from models import (SCORE_BASIS, SCORE_YEARS, Signal, collect_signals, compute_risk_model, compute_risk_thermostat,
+                    risk_zone, warmup_start, yoy_fetch_start)
+from models.macro_risk import PILLARS
 
 SUBJECT_TAG = "[Macro Brief]"
-# The score is a trailing-12-month percentile (models/thermostat.py), easy to misread as an absolute level
-SCORE_NOTE = ("Macro Risk is relative, not absolute: it ranks today's combined risk reading against the past "
-              "12 months (0 = lowest of the year, 100 = highest). A high score after a calm year means risk "
-              "is rising versus recent months, not necessarily that conditions are dangerous; check the "
-              "individual readings for the absolute picture.")
-BRIEF_DAYS = (0, 2, 4)  # Mon, Wed, Fri
+SCORE_NOTE = (f"Macro Risk ranks today's combined risk reading against the last {SCORE_YEARS} years (0 = lowest "
+              f"risk in that time, 100 = highest). It blends growth, jobs, inflation, financial conditions, Fed "
+              f"liquidity and corporate credit, so it moves slowly and is a relative rank, not a forecast.")
+FOOTER = ("Full brief with charts attached as PDF. Data: FRED, Yahoo Finance. "
+          "This is a read on the market, not financial advice.")
 
-AI_SECTIONS = (
-    ("executive_summary", "Executive summary"),
-    ("what_changed", "What changed (AI read)"),
+LEAD_SECTIONS = (
+    ("what_changed", "What changed since {since}"),
+    ("what_it_means", "What it means"),
+    ("what_did_not_change", "What did not change"),
     ("what_to_watch", "What to watch"),
     ("drivers_paragraph", "Headlines in context"),
-    ("chart_insights", "What the charts say"),
-    ("asset_implications", "Asset implications (not investment advice)"),
+    ("asset_implications", "Asset implications (not financial advice)"),
 )
-
-
-def last_brief_date(today: pd.Timestamp | None = None) -> pd.Timestamp:
-    """Most recent Mon/Wed/Fri strictly before today: the previous brief, for "what changed"."""
-    d = (today or pd.Timestamp.today()).normalize() - pd.Timedelta(days=1)
-    while d.weekday() not in BRIEF_DAYS:
-        d -= pd.Timedelta(days=1)
-    return d
 
 
 def _last(s: pd.Series | None) -> float | None:
@@ -64,63 +60,51 @@ def _last(s: pd.Series | None) -> float | None:
     return float(s.iloc[-1]) if not s.empty else None
 
 
-def _col(df: pd.DataFrame, col: str) -> pd.Series | None:
-    return df[col].dropna() if not df.empty and col in df.columns else None
+def brief_signals(collected: list[Signal], extra: dict[str, pd.Series], markets: dict[str, pd.Series],
+                  fed_path: tuple[str, pd.Series]) -> list[Signal]:
+    """The dashboard's signals plus the ones only the brief carries."""
+    oil = markets.get("CL=F")
+    if oil is None:
+        oil = extra.get("DCOILWTICO")
+    more = [
+        ("10Y Real Yield", extra.get("DFII10"), "%", True, "{:.2f}%"),
+        (f"{FED_PATH_LABEL} {fed_path[0]}", fed_path[1], "%", None, "{:.2f}%"),
+        ("Prime Rate", extra.get("DPRIME"), "%", True, "{:.2f}%"),
+        (config.BRIEF_MARKETS["DX-Y.NYB"], markets.get("DX-Y.NYB"), "pct", None, "{:.1f}"),
+        (config.BRIEF_MARKETS["CL=F"], oil, "pct", None, "${:.2f}"),
+        (config.BRIEF_MARKETS["GC=F"], markets.get("GC=F"), "pct", None, "${:,.0f}"),
+    ]
+    return collected + [Signal(label, s.dropna(), unit, worse, fmt, 1) for label, s, unit, worse, fmt in more
+                        if s is not None and not s.dropna().empty]
 
 
-def snapshot_rows(*, thermo: pd.Series, liquidity_yoy: float | None, yield_df: pd.DataFrame,
-                  risk_df: pd.DataFrame, net_liquidity: float | None, sahm: float | None) -> dict[str, Any]:
-    """Headline readings with the dashboard's status labels. Returns {"rows": [(label, value)], **raw}."""
-    from models import risk_zone, latest_change
-
-    rows: list[tuple[str, str]] = []
-    raw: dict[str, Any] = {}
+def score_snapshot(risk_full: pd.DataFrame, composite: pd.Series, thermo: pd.Series) -> dict[str, Any]:
+    """Headline score with its basis, plus the 12-month percentile for comparison and any missing input."""
     score = _last(thermo)
-    if score is not None:
-        raw["score"], raw["zone"] = score, risk_zone(score)
-        rows.append(("Macro Risk", f"{score:.0f}/100 ({raw['zone']}; higher than {score:.0f}% of the past 12 months)"))
-    if liquidity_yoy is not None:
-        raw["liquidity_status"] = "Expanding" if liquidity_yoy >= 0 else "Contracting"
-        rows.append(("Liquidity (Fed balance sheet, YoY)", f"{liquidity_yoy:+.1f}% ({raw['liquidity_status']})"))
-    if net_liquidity is not None:
-        rows.append(("Net Liquidity", f"${net_liquidity / 1e6:.2f}T"))
-    d10, d3m = _col(yield_df, "DGS10"), _col(yield_df, "DGS3MO")
-    if d10 is not None and d3m is not None:
-        spread = d10.sub(d3m).dropna()
-        if not spread.empty:
-            raw["spread"] = float(spread.iloc[-1])
-            raw["yield_status"] = "Inverted" if raw["spread"] < 0 else "Normal"
-            raw["spread_roc_90"] = latest_change(spread, pd.Timedelta(days=90), pct=False)
-            rows.append(("Yield Curve (10Y-3M)", f"{raw['spread']:.2f}% ({raw['yield_status']})"))
-    t102 = _last(_col(yield_df, "T10Y2Y"))
-    if t102 is not None:
-        rows.append(("Yield Curve (10Y-2Y)", f"{t102:.2f}%"))
-    hy = _last(_col(risk_df, "CREDIT_STRESS"))
-    if hy is not None:
-        raw["hy"] = hy
-        raw["credit_status"] = "Low" if hy < 4 else "Moderate" if hy < 6 else "High"
-        rows.append(("Credit Stress (HY spread)", f"{hy:.2f}% ({raw['credit_status']})"))
-    nfci = _last(_col(risk_df, "CREDIT_TIGHTENING"))
-    if nfci is not None:
-        raw["fci_status"] = "Tight" if nfci > 0 else "Easy"
-        rows.append(("Financial Conditions (NFCI)", f"{nfci:.2f} ({raw['fci_status']})"))
-    if sahm is not None:
-        rows.append(("Sahm Rule", f"{sahm:.2f} (recession signal at 0.50)"))
-    raw["rows"] = rows
-    return raw
+    if score is None:
+        return {"rows": []}
+    snap: dict[str, Any] = {"score": score, "zone": risk_zone(score)}
+    snap["rows"] = [("Macro Risk", f"{score:.0f}/100 ({SCORE_BASIS}): {snap['zone']}")]
+    year = _last(compute_risk_thermostat(composite, pd.Timedelta(days=365)))
+    if year is not None:
+        snap["rows"].append(("Same score, short view", f"{year:.0f}/100 (percentile vs. last 12 months)"))
+    missing = [p for p in PILLARS if p not in risk_full.columns or risk_full[p].dropna().empty]
+    if missing:
+        snap["rows"].append(("Score caution", "computed without: " + ", ".join(
+            p.replace("_", " ").lower() for p in missing)))
+    return snap
 
 
-def gather(lookback: str = "5y", *, with_pdf: bool = True) -> dict[str, Any]:
-    """Fetch data, compute signals and changes, headlines, AI summary and (optionally) the PDF."""
+def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | None = None) -> dict[str, Any]:
+    """Fetch data, work out what is new since the last edition, interpret it and (optionally) build the PDF."""
     from data import (fetch_valuation_data, fetch_macro_risk_data, fetch_yield_curve_data,
                       fetch_liquidity_data, fetch_model_input_series, fetch_recession_periods,
-                      fetch_rotation_ladder_data)
-    from models import (compute_risk_model, warmup_start, yoy_fetch_start, collect_signals,
-                        signal_changes, change_over, compute_net_liquidity)
-    from ai_summary import build_macro_signal_payload, changes_for_prompt, generate_ai_summary
+                      fetch_rotation_ladder_data, fetch_brief_series, fetch_closes, fetch_fed_path)
+    from ai_summary import generate_brief_interpretation
 
     if not config.FRED_API_KEY:
         raise RuntimeError("FRED_API_KEY not set")
+    day = day if day is not None else edition_date(scheduled=os.getenv("GITHUB_EVENT_NAME") == "schedule")
     obs_start = config.lookback_to_observation_start(lookback)
     year_before = yoy_fetch_start(obs_start)
     val_full = fetch_valuation_data(observation_start=year_before)
@@ -128,28 +112,29 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True) -> dict[str, Any]:
     yield_df = fetch_yield_curve_data(observation_start=obs_start)
     liquidity_full = fetch_liquidity_data(observation_start=year_before)
     model_inputs = fetch_model_input_series(observation_start=year_before) or {}
+    extra = fetch_brief_series(observation_start=year_before)
+    prices_from = (day - pd.DateOffset(years=2)).date().isoformat()
+    markets = fetch_closes(list(config.BRIEF_MARKETS), prices_from)
+    fed_path = fetch_fed_path(day)
+    names = config.watchlist()
+    prices = fetch_closes(list(names), prices_from, private=True)
 
     start = pd.Timestamp(obs_start) if obs_start else None
     risk_df = risk_full[risk_full.index >= start] if start is not None else risk_full
     val_df = val_full[val_full.index >= start] if start is not None else val_full
-    _, thermo = compute_risk_model(risk_full, obs_start)
+    composite, thermo = compute_risk_model(risk_full, obs_start)
+    snap = score_snapshot(risk_full, composite, thermo)
 
-    liq_yoy = None
-    if not liquidity_full.empty and "WALCL" in liquidity_full.columns:
-        liq_yoy = _last(change_over(liquidity_full["WALCL"]))
-    net_liq = None
-    try:
-        net_liq = _last(compute_net_liquidity(liquidity_full))
-    except Exception:
-        pass
-    snap = snapshot_rows(thermo=thermo, liquidity_yoy=liq_yoy, yield_df=yield_df, risk_df=risk_df,
-                         net_liquidity=net_liq, sahm=_last(model_inputs.get("SAHMREALTIME")))
-
-    today = pd.Timestamp(date.today())
-    since = last_brief_date(today)
-    signals = collect_signals(val_df=val_df, risk_full=risk_full, yield_df=yield_df,
-                              liquidity_full=liquidity_full, model_inputs=model_inputs, thermo=thermo)
-    moves = signal_changes(signals, since) if signals else []
+    last = load_last_edition(day)
+    since = pd.Timestamp(last["date"]) if last else previous_brief_day(day)
+    signals = brief_signals(
+        collect_signals(val_df=val_df, risk_full=risk_full, yield_df=yield_df, liquidity_full=liquidity_full,
+                        model_inputs=model_inputs, thermo=thermo),
+        extra, markets, fed_path)
+    readings = split_readings(signals, since, last["readings"] if last else None)
+    watch = watchlist_items(prices, names, since)
+    path_now = _last(fed_path[1])
+    outlook = rate_outlook((fed_path[0], path_now) if path_now is not None else None, _last(extra.get("DFF")))
 
     try:
         from news import fetch_recent_macro_news, rank_macro_relevance
@@ -158,58 +143,59 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True) -> dict[str, Any]:
         print(f"Headlines unavailable: {e}", file=sys.stderr)
         headlines = []
 
-    payload = build_macro_signal_payload(
-        macro_risk_score=snap.get("score"), macro_risk_zone=snap.get("zone"),
-        liquidity_yoy=liq_yoy,
-        liquidity_trend={"Expanding": "improving", "Contracting": "contracting"}.get(snap.get("liquidity_status")),
-        yield_curve_spread=snap.get("spread"), yield_curve_state=snap.get("yield_status"),
-        yield_curve_momentum=snap.get("spread_roc_90"),
-        credit_spread=snap.get("hy"), credit_stress_state=snap.get("credit_status"),
-        financial_conditions=snap.get("fci_status"), spx_regime_zone=snap.get("zone"),
-        readings={"How to read macro_risk_score": SCORE_NOTE,
-                  **{s.label: s.fmt.format(s.series.iloc[-1]) for s in signals}},
-        changes=changes_for_prompt(moves), changes_since=f"{since:%Y-%m-%d}",
-    )
-    ai = generate_ai_summary(payload, headlines, today.date().isoformat())
-    if ai and ai.get("_error"):
-        print(f"AI summary failed: {ai['_error']}", file=sys.stderr)
+    ai, ai_error, lead = None, None, {}
+    if readings["moved"]:  # with nothing new there is nothing to interpret: the brief says so in one line
+        ai = generate_brief_interpretation({
+            "since": f"{since:%Y-%m-%d}",
+            "macro_risk": dict(snap["rows"]), "how_to_read_macro_risk": SCORE_NOTE,
+            "moved": readings["moved"], "unchanged": readings["unchanged"],
+            "background_monthly": readings["background"], "rate_outlook": outlook,
+            "watchlist": [{k: v for k, v in w.items() if k != "rank"} for w in watch],
+        }, headlines, day.date().isoformat())
+        ai_error = ai.get("_error") if ai else None
+        if ai_error:
+            print(f"AI interpretation failed: {ai_error}", file=sys.stderr)
+        lead = ai if ai and not ai_error else fallback_lead(
+            readings["moved"], readings["unchanged"], snap.get("score"), snap.get("zone"))
 
     brief = {
-        "date": today.date().isoformat(),
+        "date": day.date().isoformat(),
         "since": since,
         "snapshot": snap,
-        "changes": changes_for_prompt(moves, limit=12),
+        "moved": readings["moved"],
+        "unchanged": readings["unchanged"],
+        "watchlist": watch,
+        "rates": " ".join(x for x in (outlook, borrowing_line(_last(extra.get("DPRIME")))) if x),
         "headlines": headlines,
-        "ai": ai if ai and not ai.get("_error") else None,
-        "ai_error": ai.get("_error") if ai else None,
+        "lead": lead,
+        "lead_is_ai": bool(ai and not ai_error),
+        "signals": signals,
         "pdf": None,
     }
     if with_pdf:
         try:
             brief["pdf"] = _build_pdf(brief, lookback, val_full, risk_full, risk_df, yield_df, liquidity_full,
-                                      thermo, model_inputs, obs_start, fetch_rotation_ladder_data,
+                                      composite, thermo, model_inputs, obs_start, fetch_rotation_ladder_data,
                                       fetch_recession_periods)
         except Exception as e:  # the email still goes out without the attachment
             print(f"PDF build failed: {e}", file=sys.stderr)
     return brief
 
 
-def _build_pdf(brief, lookback, val_full, risk_full, risk_df, yield_df, liquidity_full, thermo,
+def _build_pdf(brief, lookback, val_full, risk_full, risk_df, yield_df, liquidity_full, composite, thermo,
                model_inputs, obs_start, fetch_ladder, fetch_recessions) -> bytes:
     from charts.build import build_all_charts, add_recession_shading, build_macro_radar_chart
     from pdf_report import build_dashboard_pdf
     from plotly_export import export_plotly_to_png_or_error
-    from models import compute_risk_model
     from refresh import EXPORT_NAMES
 
     try:
         ladder_df = fetch_ladder(start=obs_start)
     except Exception:
         ladder_df = pd.DataFrame()
-    composite, _ = compute_risk_model(risk_full, obs_start)
     figs = build_all_charts(val_full, risk_df, yield_df, liquidity_full, ladder_df, show_event_markers=False,
                             composite=composite, thermo=thermo, display_start=obs_start,
-                            ig_series=model_inputs.get("BAMLC0A0CM"))
+                            ig_series=None)  # the brief tracks only the high-yield spread
     try:
         recessions = fetch_recessions(observation_start=obs_start)
         for fig in figs:
@@ -217,21 +203,30 @@ def _build_pdf(brief, lookback, val_full, risk_full, risk_df, yield_df, liquidit
     except Exception:
         pass
 
-    snap = brief["snapshot"]
+    # The brief keeps one curve spread
+    curve = figs[EXPORT_NAMES.index("04_yield_curve_10y_3m.png")]
+    if curve is not None:
+        curve.data = [t for t in curve.data if t.name == "10Y – 2Y"]
+        curve.update_layout(title_text="Yield Curve (10Y – 2Y)")
+    titles = {"04_yield_curve_10y_3m.png": "Yield Curve 10Y 2Y",
+              "07_market_risk_level.png": f"Market Risk Level ({SCORE_BASIS})"}
+
+    skip = {"02_stock_market_pressure.png", "08_rotation_ladder.png"}  # dashboard only
     summary = {
         "type": "summary",
         "report_date": brief["date"],
         "lookback_label": lookback,
-        "snapshot": {"extra": snap["rows"]},
+        "lead": lead_sections(brief),
+        "snapshot": {"extra": brief["snapshot"]["rows"]},
         "radar_fig": build_macro_radar_chart(risk_df, liquidity_full, yield_df, thermo),
-        "ai_summary": brief["ai"],
         "macro_drivers": brief["headlines"],
         "changes_since": f"{brief['since']:%a %b} {brief['since'].day}",
-        "changes": brief["changes"],
+        "changes": brief["moved"],
+        "unchanged": unchanged_line(brief),
     }
     charts = [
-        {"type": "chart", "title": name[3:-4].replace("_", " ").title(), "fig": fig}
-        for fig, name in zip(figs, EXPORT_NAMES) if fig is not None
+        {"type": "chart", "title": titles.get(name, name[3:-4].replace("_", " ").title()), "fig": fig}
+        for fig, name in zip(figs, EXPORT_NAMES) if fig is not None and name not in skip
     ]
     export = lambda f: export_plotly_to_png_or_error(f, width=800, height=450)[0]  # noqa: E731
     return build_dashboard_pdf([summary] + charts, report_date=brief["date"], lookback_label=lookback,
@@ -242,7 +237,7 @@ def _build_pdf(brief, lookback, val_full, risk_full, risk_df, yield_df, liquidit
 
 def subject(brief: dict) -> str:
     snap = brief["snapshot"]
-    tail = (f" - Macro Risk {snap['score']:.0f}/100 vs. past year ({snap['zone']})"
+    tail = (f" - Macro Risk {snap['score']:.0f}/100, {SCORE_BASIS} ({snap['zone']})"
             if snap.get("score") is not None else "")
     return f"{SUBJECT_TAG} {brief['date']}{tail}"
 
@@ -252,26 +247,57 @@ def _since_text(brief: dict) -> str:
     return f"{s:%a %b} {s.day}"
 
 
+def lead_sections(brief: dict) -> list[tuple[str, str]]:
+    """[(title, text)] shown before any table."""
+    if not brief["moved"]:
+        out = [("Nothing new", f"No tracked reading has moved since the last edition ({_since_text(brief)}).")]
+    else:
+        out = [(title.format(since=_since_text(brief)), brief["lead"][key].strip())
+               for key, title in LEAD_SECTIONS if brief["lead"].get(key)]
+        if not brief["lead_is_ai"]:
+            out.append(("Note", "The AI interpretation was unavailable, so the lines above are rule-based."))
+    if brief["rates"]:
+        out.append(("Rates and borrowing", brief["rates"]))
+    return out
+
+
+def unchanged_line(brief: dict) -> str:
+    """Everything that did not move, in one line. Skipped when nothing moved: the lead already says so."""
+    if not brief["moved"] or not brief["unchanged"]:
+        return ""
+    return "Unchanged or no new data: " + "; ".join(f"{u['signal']}: {u['now']}" for u in brief["unchanged"]) + "."
+
+
+def _watch_quiet(brief: dict) -> str:
+    return "; ".join(f"{w['signal']} {w['now']}" + (f" ({w['week']} on the week)" if w.get("week") else "")
+                     for w in brief["watchlist"] if not w["relevant"])
+
+
 def render_text(brief: dict) -> str:
     out = [f"MACRO BRIEF - {brief['date']}", ""]
-    out += ["SNAPSHOT"] + [f"- {k}: {v}" for k, v in brief["snapshot"]["rows"]]
-    out += [f"Note: {SCORE_NOTE}", ""]
-    out.append(f"WHAT CHANGED SINCE {_since_text(brief).upper()}")
-    if brief["changes"]:
-        for c in brief["changes"]:
-            extra = ", ".join(x for x in (c.get("size_vs_typical") and f"{c['size_vs_typical']} move",
-                                          c.get("direction")) if x)
-            out.append(f"- {c['signal']}: {c['now']} ({c['change']}{'; ' + extra if extra else ''})")
-    else:
-        out.append("- No signals have new data since then.")
-    out.append("")
-    ai = brief["ai"]
-    if ai:
-        for key, title in AI_SECTIONS:
-            if ai.get(key):
-                out += [title.upper(), ai[key].strip(), ""]
-    else:
-        out += ["AI INTERPRETATION", f"Unavailable{': ' + brief['ai_error'] if brief.get('ai_error') else ''}.", ""]
+    out += [f"{k}: {v}" for k, v in brief["snapshot"]["rows"][:1]] + [""]
+    for title, text in lead_sections(brief):
+        out += [title.upper(), text, ""]
+    if brief["watchlist"]:
+        out.append("WATCHLIST")
+        out += [f"- {w['signal']}: {w['now']} ({w['change']} since {_since_text(brief)}; {w['week']} on the week) "
+                "- bigger move than usual" for w in brief["watchlist"] if w["relevant"]]
+        if _watch_quiet(brief):
+            out.append(f"- Normal range: {_watch_quiet(brief)}")
+        out.append("")
+    if brief["moved"]:
+        out.append(f"WHAT MOVED SINCE {_since_text(brief).upper()}")
+        for m in brief["moved"]:
+            extra = "; ".join(x for x in (f"week {m['week']}" if m.get("week") else "",
+                                          f"{m['size_vs_typical']} move" if m.get("size_vs_typical") else "",
+                                          m.get("direction"), m["gloss"]) if x)
+            out.append(f"- {m['signal']}: {m['now']} ({m['change']}{'; ' + extra if extra else ''})")
+        if unchanged_line(brief):
+            out.append(unchanged_line(brief))
+        out.append("")
+    if brief["snapshot"]["rows"]:
+        out.append("ABOUT THE SCORE")
+        out += [f"- {k}: {v}" for k, v in brief["snapshot"]["rows"][1:]] + [f"- {SCORE_NOTE}", ""]
     if brief["headlines"]:
         out.append("HEADLINES")
         for a in brief["headlines"]:
@@ -281,45 +307,52 @@ def render_text(brief: dict) -> str:
             if a.get("link"):
                 out.append(f"  {a['link']}")
         out.append("")
-    out.append("Full brief with charts attached as PDF. Data: FRED, Yahoo Finance. Not investment advice.")
+    out.append(FOOTER)
     return "\n".join(out)
 
 
 def render_html(brief: dict) -> str:
     e = html.escape
+    quiet = "color:#888;font-size:13px"
 
-    def para(text: str) -> str:
-        return "<br>".join(e(line) for line in text.strip().splitlines())
-
-    rows = "".join(f"<tr><td style='padding:2px 12px 2px 0'><b>{e(k)}</b></td><td>{e(v)}</td></tr>"
-                   for k, v in brief["snapshot"]["rows"])
-    parts = [f"<h2>Macro Brief - {e(brief['date'])}</h2>", "<h3>Snapshot</h3>", f"<table>{rows}</table>",
-             f"<p style='color:#555;font-size:13px'><i>{e(SCORE_NOTE)}</i></p>",
-             f"<h3>What changed since {e(_since_text(brief))}</h3>"]
-    if brief["changes"]:
-        head = "<tr><th align='left'>Signal</th><th align='left'>Now</th><th align='left'>Change</th>" \
-               "<th align='left'>vs. typical</th><th align='left'>Direction</th></tr>"
+    def table(head: list[str], rows: list[tuple[list[str], bool, bool]]) -> str:
+        """rows: (cells, bold, grey)"""
+        cells = "".join(f"<th align='left'>{e(h)}</th>" for h in head)
         body = "".join(
-            f"<tr><td>{e(c['signal'])}</td><td>{e(c['now'])}</td><td>{e(c['change'])}</td>"
-            f"<td>{e(c.get('size_vs_typical', '-'))}</td><td>{e(c.get('direction', '-'))}</td></tr>"
-            for c in brief["changes"])
-        parts.append(f"<table cellpadding='3'>{head}{body}</table>")
-    else:
-        parts.append("<p>No signals have new data since then.</p>")
-    ai = brief["ai"]
-    if ai:
-        for key, title in AI_SECTIONS:
-            if ai.get(key):
-                parts += [f"<h3>{e(title)}</h3>", f"<p>{para(ai[key])}</p>"]
-    else:
-        parts.append("<h3>AI interpretation</h3><p>Unavailable.</p>")
+            f"<tr style='{'color:#888' if grey else 'font-weight:bold' if bold else ''}'>"
+            + "".join(f"<td>{e(c)}</td>" for c in row) + "</tr>" for row, bold, grey in rows)
+        return f"<table cellpadding='3'><tr>{cells}</tr>{body}</table>"
+
+    parts = [f"<h2>Macro Brief - {e(brief['date'])}</h2>"]
+    parts += [f"<p><b>{e(k)}:</b> {e(v)}</p>" for k, v in brief["snapshot"]["rows"][:1]]
+    for title, text in lead_sections(brief):
+        parts += [f"<h3>{e(title)}</h3>", "<p>" + "<br>".join(e(x) for x in text.splitlines()) + "</p>"]
+    if brief["watchlist"]:
+        parts.append("<h3>Watchlist</h3>")
+        big = [w for w in brief["watchlist"] if w["relevant"]]
+        if big:
+            parts.append(table(["Bigger moves than usual", "Now", "Since last edition", "Past week"],
+                               [([w["signal"], w["now"], w["change"], w["week"]], False, False) for w in big]))
+        if _watch_quiet(brief):
+            parts.append(f"<p style='{quiet}'>Normal range: {e(_watch_quiet(brief))}</p>")
+    if brief["moved"]:
+        parts.append(f"<h3>What moved since {e(_since_text(brief))}</h3>")
+        parts.append(table(["Reading", "Now", "Change", "Past week", "vs. typical", "Direction", "What it is"], [
+            ([m["signal"], m["now"], m["change"], m.get("week", "-"), m.get("size_vs_typical", "-"),
+              m.get("direction", "-"), m["gloss"]],
+             m.get("size_vs_typical") in ("large", "notable"), m.get("size_vs_typical") == "small")
+            for m in brief["moved"]]))
+        if unchanged_line(brief):
+            parts.append(f"<p style='{quiet}'>{e(unchanged_line(brief))}</p>")
+    if brief["snapshot"]["rows"]:
+        more = "".join(f"{e(k)}: {e(v)}<br>" for k, v in brief["snapshot"]["rows"][1:])
+        parts.append(f"<h3>About the score</h3><p style='color:#555;font-size:13px'>{more}{e(SCORE_NOTE)}</p>")
     if brief["headlines"]:
         items = "".join(
             f"<li><a href='{e(a.get('link', ''))}'>{e(a.get('title', ''))}</a> ({e(a.get('source', ''))}, "
             f"{e(a.get('date', ''))})<br>{e(a.get('summary', ''))}</li>" for a in brief["headlines"])
         parts += ["<h3>Headlines</h3>", f"<ul>{items}</ul>"]
-    parts.append("<p style='color:#888'>Full brief with charts attached as PDF. Data: FRED, Yahoo Finance. "
-                 "Not investment advice.</p>")
+    parts.append(f"<p style='color:#888'>{e(FOOTER)}</p>")
     return "<html><body style='font-family:Arial,sans-serif;font-size:14px'>" + "".join(parts) + "</body></html>"
 
 
@@ -384,6 +417,10 @@ def main(argv: list[str] | None = None) -> int:
     msg = build_message(brief, sender, args.to)
     send(msg)
     print(f"Sent: {msg['Subject']}")
+    try:  # what the next edition compares against
+        save_edition(brief["date"], brief["signals"])
+    except OSError as e:
+        print(f"Could not record this edition: {e}", file=sys.stderr)
     return 0
 
 
