@@ -44,13 +44,18 @@ def _brief(ai=True, moved=True):
                    "size_vs_typical": "large", "direction": "riskier", "gloss": "rising = stress"},
                   {"signal": "VIX", "now": "16.0", "change": "+0.10", "week": "-0.20", "size_vs_typical": "small",
                    "direction": "riskier", "gloss": ""}] if moved else [],
-        "unchanged": [{"signal": "Prime rate", "now": "7.25%"}],
-        "watchlist": [{"signal": "Bitcoin", "now": "$50,108", "change": "-9.0%", "week": "-14.0%", "relevant": True},
-                      {"signal": "Ethereum", "now": "$1,600", "change": "+0.1%", "week": "+1.0%", "relevant": False}],
+        "same": [{"signal": "Initial jobless claims, week ended Nov 7", "now": "181K", "as_of": "2026-11-07"}],
+        "stale": [{"signal": "Prime rate", "now": "7.25%", "as_of": "2026-11-12"}],
+        "watchlist": {"flagged": [{"signal": "Bitcoin", "now": "$50,108", "change": "-9.0%", "week": "-14.0%",
+                                   "why": "bigger move than usual"}],
+                      "funds": "Funds rose about 1.5% since Fri Nov 13 (4 moved together, +1.0% to +1.6%)",
+                      "also": [{"signal": "Ethereum", "week": "-4.0%"}], "quiet": 14, "unpriced": []},
         "rates": brief_content.borrowing_line(7.25),
         "headlines": [{"title": "Fed holds <rates>", "source": "Reuters", "date": "2026-11-15",
-                       "link": "https://example.com/a", "summary": "Steady."}],
-        "lead": {"what_changed": "Credit widened.", "what_it_means": "Lenders are warier."} if moved else {},
+                       "link": "https://example.com/a", "summary": "Steady."},
+                      {"title": "Unused story", "source": "NPR", "link": "https://example.com/b", "summary": "x"}],
+        "lead": {"what_changed": "Credit widened.", "what_it_means": "Lenders are warier.",
+                 "headlines_used": "1"} if moved else {},
         "lead_is_ai": ai,
         "signals": [],
         "pdf": b"%PDF-1.4 fake",
@@ -65,9 +70,12 @@ def test_message_leads_with_interpretation_and_has_pdf():
     msg_html = msg.get_body(("html",)).get_content()
     for body in (msg_text, msg_html):
         assert body.index("Credit widened.") < body.index("Lenders are warier.") < body.index("+12bp")
-        assert body.index("+12bp") < body.index("Unchanged or no new data: Prime rate: 7.25%")
+        assert body.index("+12bp") < body.index("No new data since the last edition: Prime rate: 7.25% (Nov 12).")
         assert "up to 10.25% today" in body and "Bitcoin" in body and "not financial advice" in body
         assert "percentile vs. last 10 years" in body
+        assert "New reading, same value: Initial jobless claims, week ended Nov 7: 181K." in body
+        assert "Also moved 3% or more this week: Ethereum -4.0%; 14 others within normal range." in body
+        assert "https://example.com/a" in body and "Steady." not in body and "Unused story" not in body
     assert "WHAT MOVED SINCE FRI NOV 13" in msg_text
     assert "&lt;rates&gt;" in msg_html                      # headlines are escaped
     assert "color:#888'><td>VIX" in msg_html and "font-weight:bold'><td>Junk" in msg_html
@@ -78,7 +86,7 @@ def test_message_leads_with_interpretation_and_has_pdf():
 def test_nothing_new_is_one_line_and_no_table():
     text = send_brief.render_text(_brief(moved=False))
     assert "No tracked reading has moved since the last edition (Fri Nov 13)." in text
-    assert "WHAT MOVED" not in text and "Unchanged or no new data" not in text
+    assert "WHAT MOVED" not in text and "No new data since" not in text
 
 
 def test_rule_based_lead_is_labeled():
@@ -97,6 +105,7 @@ def offline(fake_fred, no_ai, monkeypatch, tmp_path):
         return {t: pd.Series(100 + 5 * np.sin(np.arange(len(idx)) / 9 + i), index=idx) for i, t in enumerate(tickers)}
 
     monkeypatch.setattr(data, "fetch_closes", closes)
+    monkeypatch.setattr(data, "fetch_profiles", lambda tickers: {})
     monkeypatch.setattr(data, "fetch_fed_path", lambda day, months_ahead=12: ("Dec 2027", closes(["ZQ"])["ZQ"] / 25))
     monkeypatch.setattr(news, "fetch_recent_macro_news", lambda **k: [])
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path / "cache")
@@ -110,7 +119,7 @@ def test_gather_offline(offline):
     brief = send_brief.gather("5y", with_pdf=False)
     text = send_brief.render_text(brief)
     assert text.startswith("MACRO BRIEF") and "(percentile vs. last 10 years)" in text
-    for name in ("Initial jobless claims", "US dollar index (DXY)", "Oil (WTI futures)", "Gold", "Bitcoin",
+    for name in ("Initial jobless claims", "US dollar index (DXY)", "Oil (WTI futures)", "Gold", "WATCHLIST",
                  "Prime rate", "10Y real yield (TIPS)", "Fed funds priced for Dec 2027", "Yield curve (10Y-2Y)"):
         assert name in text, name
     for cut in ("10Y – 3M", "10Y-3M", "Broad", "Investment-grade", "IG OAS"):
@@ -201,6 +210,99 @@ def test_private_download_failure_is_not_logged(monkeypatch, caplog):
     assert "GC=F" in caplog.text                            # public tickers still log failures
 
 
+def _prices(last: float, week_ago: float, before: float, daily: float, *, crypto=False) -> pd.Series:
+    """Two years of prices whose usual daily move is `daily` %, ending Thu Dec 24 2026 (crypto: Fri Dec 25)."""
+    idx = (pd.date_range if crypto else pd.bdate_range)("2025-01-01", "2026-12-25" if crypto else "2026-12-24")
+    rng = np.random.default_rng(7)
+    s = pd.Series(week_ago * np.exp((rng.normal(0, daily / 100, len(idx))).cumsum()), index=idx)
+    s *= week_ago / s.asof(pd.Timestamp("2026-12-17"))
+    s["2026-12-18":"2026-12-22"] = before
+    s["2026-12-23":] = last
+    return s
+
+
+def test_watchlist_collapses_funds_and_surfaces_big_weeks():
+    prices = {"F1": _prices(101.6, 100, 100, 0.6), "F2": _prices(101.5, 100, 100, 0.6),
+              "F3": _prices(101.4, 100, 100, 0.6), "GOLDX": _prices(108, 100, 100, 1.0),
+              "JUMP": _prices(105.1, 104.7, 100, 2.0), "SLIDE": _prices(90.5, 100, 91, 4.0),
+              "MILD": _prices(104, 100, 104, 4.0), "CALM": _prices(100.2, 100, 100, 2.0)}
+    names = {**{t: t for t in prices}, "GONE": "Gone Co"}
+    kinds = {"F1": "ETF", "F2": "ETF", "F3": "MUTUALFUND", "GOLDX": "ETF"}
+    w = brief_content.build_watchlist(prices, names, pd.Timestamp("2026-12-23"), kinds)
+    flagged = {f["signal"]: f["why"] for f in w["flagged"]}
+    assert flagged == {"GOLDX": "bigger move than usual", "JUMP": "bigger move than usual", "SLIDE": "big week"}
+    assert w["funds"] == "Funds rose about 1.5% since Wed Dec 23 (3 moved together, +1.4% to +1.6%)"
+    assert w["also"] == [{"signal": "MILD", "week": "+4.0%"}] and w["quiet"] == 1
+    line = brief_content.watchlist_quiet_line(w)
+    assert line == ("Also moved 3% or more this week: MILD +4.0%; 1 other within normal range; "
+                    "no price found for Gone Co.")
+
+
+def test_long_also_moved_line_is_capped():
+    also = [{"signal": f"N{i}", "week": "+4.0%"} for i in range(9)]
+    line = brief_content.watchlist_quiet_line({"flagged": [], "funds": "", "also": also, "quiet": 2, "unpriced": []})
+    assert "N5 +4.0%; and 3 more; 2 others within normal range." in line and "N6" not in line
+
+
+def test_reused_symbol_does_not_hide_moves():
+    s = _prices(110, 100, 100, 1.0, crypto=True)
+    s[:"2025-06-01"] /= 1000
+    w = brief_content.build_watchlist({"C": s}, {"C": "Coin"}, pd.Timestamp("2026-12-23"), {"C": "CRYPTOCURRENCY"})
+    assert [f["signal"] for f in w["flagged"]] == ["Coin"]
+
+
+def test_fund_type_falls_back_to_the_name():
+    assert brief_content.is_fund("Vanguard Something", "") and not brief_content.is_fund("Acme Corp", "")
+    assert not brief_content.is_fund("Vanguard Something", "EQUITY") and brief_content.is_fund("Acme", "ETF")
+
+
+def test_stock_prices_are_not_carried_across_days_the_market_was_closed(monkeypatch):
+    """Downloaded with crypto, a stock has gaps on weekends and holidays; those are not new prices."""
+    from data import market_data
+    days = pd.date_range("2026-10-01", "2026-12-25")
+    stock = pd.Series(100.0, index=days).where((days.weekday < 5) & (days != "2026-12-25"))
+    frame = pd.concat({"ACME": pd.DataFrame({"Close": stock}),
+                       "BTC-USD": pd.DataFrame({"Close": pd.Series(5e4, index=days)})}, axis=1)
+    monkeypatch.setattr(market_data.yf, "download", lambda *a, **k: frame)
+    closes = market_data.fetch_closes(["ACME", "BTC-USD"])
+    assert closes["ACME"].index[-1] == pd.Timestamp("2026-12-24") and closes["ACME"].index.weekday.max() == 4
+    assert closes["BTC-USD"].index[-1] == pd.Timestamp("2026-12-25")
+    # Edition after a closed day: say so instead of reporting "unch"
+    w = brief_content.build_watchlist({"ACME": closes["ACME"].where(closes["ACME"].index < "2026-12-21", 130.0)},
+                                      {"ACME": "Acme"}, pd.Timestamp("2026-12-25"))
+    assert w["flagged"][0]["change"] == "no new price"
+
+
+def test_old_readings_are_never_given_to_the_ai_as_current(offline, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ai_summary, "generate_brief_interpretation", lambda r, *a, **k: seen.update(r))
+    today = pd.Timestamp.today().normalize()
+    first = send_brief.gather("5y", with_pdf=False, day=today)
+    brief_content.save_edition(first["date"], first["signals"])
+    state = json.loads(brief_content.state_path().read_text())
+    state["editions"][0]["readings"]["VIX"] = {"as_of": "2020-01-01", "value": 40.0}
+    brief_content.state_path().write_text(json.dumps(state))
+    send_brief.gather("5y", with_pdf=False, day=today + pd.Timedelta(days=2))
+    assert [m["signal"] for m in seen["moved"]] == ["VIX"]
+    claims = next(r for r in seen["no_new_data"] if r["signal"].startswith("Initial jobless claims"))
+    assert "dated 20" in claims["last_reading"]
+
+
+def test_headline_filter_keeps_macro_and_drops_filler():
+    import news
+    keep = news.brief_filter()
+    assert keep("Core inflation accelerated to a three-year high", "", "CNBC")
+    assert keep("China warns of global economic chaos over US chip law", "It could cause a trade war.", "BBC Business")
+    assert not keep("What to know about the affiliate link economy behind gift guide revenue", "Shop slop.", "NPR")
+    assert not keep("Federal Reserve Board announces capital requirement for the largest banks", "", "Federal Reserve")
+    assert keep("Minutes of the Federal Open Market Committee", "", "Federal Reserve")
+    assert not keep("Is the stock market open on Christmas? Will the post office deliver?", "", "MarketWatch")
+    assert not keep("Chipmakers rally as demand jumps", "Shares rose.", "CNBC")
+    assert news.brief_filter({"Technology"})("Chipmakers rally as demand jumps", "Shares rose.", "CNBC")
+    named = news.brief_filter(set(), {"Target"})
+    assert named("Target wins supply deal", "", "CNBC") and not named("Banks target a deal", "", "CNBC")
+
+
 def test_rate_lines():
     up = brief_content.rate_outlook(("Dec 2027", 4.71), 4.14)
     assert "0.57 points higher, so markets expect hikes" in up
@@ -213,6 +315,7 @@ def test_brief_prompt_asks_for_interpretation(monkeypatch):
     monkeypatch.setattr(ai_summary, "_generate", lambda prompt, fields, *a: seen.update(p=prompt, f=fields))
     ai_summary.generate_brief_interpretation({"since": "2026-12-23", "moved": [{"signal": "VIX"}]}, [], "2026-12-25")
     assert "since the last edition on 2026-12-23" in seen["p"] and '"signal": "VIX"' in seen["p"]
+    assert "never imply a fresh reading" in seen["p"]
     assert seen["f"][:3] == ("what_changed", "what_it_means", "what_did_not_change")
 
 

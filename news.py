@@ -8,7 +8,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,62 @@ MACRO_KEYWORDS = re.compile(
     r"(?<![-\w])(?:the|u\.s\.|us|strong(?:er)?|weak(?:er)?) dollar|dollar index)\b",
     re.I,
 )
+
+
+# The emailed brief is stricter than the dashboard: fewer headlines beats filler. A clear macro term is enough;
+# vague words ("economy") need company, or lifestyle pieces like "the affiliate link economy" get in.
+_CLEAR = re.compile(
+    r"\b(fomc|powell|interest rates?|rate (?:cut|hike|increase|decision)s?|inflation|cpi|pce|unemployment|jobless|"
+    r"jobs report|payrolls|labor market|gdp|recession|treasur(?:y|ies) (?:yields?|market)|bond (?:yields?|market)|"
+    r"yield curve|debt ceiling|budget deficit|tariffs?|trade (?:war|deal|deficit)|export controls?|oil prices?|crude|"
+    r"opec|ecb|central banks?|monetary policy|retail sales|consumer (?:spending|confidence|prices)|housing starts|"
+    r"mortgage rates?|credit spreads?|dollar index|stock market|wall street|s&p 500|nasdaq)\b", re.I)
+_VAGUE = re.compile(r"\b(fed|federal reserve|economy|economic|fiscal|stimulus|stocks|markets)\b", re.I)
+# Reader-service pieces that mention markets in passing
+_FILLER = re.compile(r"\b(post office|gifts?|holiday (?:hours|shopping)|(?:open|closed) (?:on|today|for)|how to|what to know|"
+                     r"should (?:i|you|we)|my (?:wife|husband|son|daughter|mother|father|parents?|boss|ex))\b", re.I)
+# The Fed's feed is mostly bank supervision and enforcement notices
+_FED_POLICY = re.compile(r"\b(fomc|open market committee|monetary policy|federal funds|discount rate|beige book|"
+                         r"economic projections|balance sheet)\b", re.I)
+_BUSINESS = re.compile(r"\b(stocks?|shares|investors?|earnings|prices?|demand|supply|tariffs?|law|ban|regulators?|"
+                       r"spending|contracts?|production|exports?|deal)\b", re.I)
+# Yahoo sector -> words that put a headline in it. Covers every sector, so it says nothing about anyone's watchlist.
+SECTOR_TERMS = {
+    "Technology": r"semiconductors?|chip(?:s|makers?)?|artificial intelligence|ai|software|data cent(?:er|re)s?",
+    "Energy": r"oil|crude|natural gas|lng|drillers?|refiner(?:y|ies)|opec",
+    "Utilities": r"power grid|electricity|utilit(?:y|ies)|nuclear",
+    "Healthcare": r"drug ?makers?|fda|biotech|medicare|medicaid|drug prices?|medical devices?",
+    "Industrials": r"defen[cs]e spending|pentagon|aerospace|airlines?|railroads?|factor(?:y|ies)|manufacturing",
+    "Financial Services": r"banks?|lenders?|insurers?|credit cards?",
+    "Real Estate": r"real estate|home (?:sales|prices)|housing|reits?",
+    "Basic Materials": r"copper|steel|alumin(?:i)?um|rare earths?|lithium|mining|gold",
+    "Communication Services": r"streaming|telecoms?|social media|advertising",
+    "Consumer Cyclical": r"retailers?|automakers?|car sales|e-commerce|travel demand",
+    "Consumer Defensive": r"grocer(?:y|s|ies)|food prices|tobacco|beverages?",
+    "Crypto": r"crypto(?:currency|currencies)?|bitcoin|ethereum|stablecoins?",
+}
+
+
+def brief_filter(sectors: set[str] = frozenset(), names: set[str] = frozenset()) -> Callable[[str, str, str], bool]:
+    """keep(title, summary, source) for the emailed brief: macro and markets news, plus business news on the given
+    Yahoo sectors or company names. Sectors and names come in at run time, so they never appear in code or logs."""
+    terms = [SECTOR_TERMS[s] for s in sectors if s in SECTOR_TERMS]
+    sector_re = re.compile(r"\b(" + "|".join(terms) + r")\b", re.I) if terms else None
+    # Case-sensitive: some names are also ordinary words
+    name_re = re.compile(r"\b(" + "|".join(re.escape(n) for n in names) + r")\b") if names else None
+
+    def keep(title: str, summary: str, source: str) -> bool:
+        if source == "Federal Reserve":
+            return bool(_FED_POLICY.search(title))
+        if _FILLER.search(title):
+            return False
+        text = f"{title} {summary}"
+        if _CLEAR.search(title) or (_VAGUE.search(title) and _CLEAR.search(summary)):
+            return True
+        on_topic = (sector_re and sector_re.search(title)) or (name_re and name_re.search(title))
+        return bool(on_topic and _BUSINESS.search(text))
+
+    return keep
 
 
 def _normalize_title(s: str) -> str:
@@ -85,10 +141,12 @@ def _fetch_feed(url: str) -> list:
 def fetch_recent_macro_news(
     max_articles: int = 12,
     max_age_days: int = 7,
+    keep: Callable[[str, str, str], bool] | None = None,
 ) -> list[dict[str, str]]:
     """
     Fetch recent headlines from macro RSS feeds. Rank by recency and macro relevance.
     Returns list of dicts: title, source, date (iso), link, summary (1–2 sentences).
+    keep(title, summary, source) replaces the default keyword test when given.
     """
     try:
         import feedparser  # noqa: F401
@@ -112,7 +170,10 @@ def fetch_recent_macro_news(
             summary = _snippet(desc)
             pub = _parse_date(entry)
             # Prefer macro-relevant
-            if not always_macro and not MACRO_KEYWORDS.search(title + " " + summary):
+            if keep is not None:
+                if not keep(title, summary, source_name):
+                    continue
+            elif not always_macro and not MACRO_KEYWORDS.search(title + " " + summary):
                 continue
             score = 2 if always_macro or MACRO_KEYWORDS.search(title) else 1  # macro term in the headline ranks first
             # Recency: newer = better

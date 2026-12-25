@@ -7,6 +7,7 @@ send_brief.py fetches the data and renders; this module decides what counts as n
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -26,6 +27,15 @@ MONTHLY = {"CPI YoY", "Unemployment", "Sahm Rule", "Building Permits", "Lending 
 NOT_IN_BRIEF = {"10Y – 3M", "Broad Dollar", "IG OAS"}
 # Weekly series whose date matters: a reading can be about a week old when the brief goes out
 WEEK_ENDING = {"NFCI", "Net Liquidity", "Jobless Claims"}
+# Watchlist: what earns a line of its own. Sizes are multiples of that ticker's usual move over the same span.
+USUAL = 1.0         # single names and coins: move since the last edition; funds: joins the "moved together" line
+UNUSUAL = 1.5       # any past week this unusual; a fund alone also needs this much
+BIG_WEEK = 7.0      # % past-week move that counts for a single name or coin...
+BIG_WEEK_MIN = 0.5  # ...unless it is tiny for that ticker
+LISTED_WEEK = 3.0   # % past-week move that gets a name into the "also moved" line
+MAX_LISTED = 6      # names in that line; the rest are counted
+_FUND_NAME = re.compile(r"\b(etf|fund|index|trust|vanguard|ishares|spdr|schwab|fidelity|vaneck|invesco)\b", re.I)
+
 MINOR_Z = 0.5  # below half of a typical move: listed, but visually quiet
 
 # signal label: (name in the brief, one short gloss)
@@ -135,7 +145,8 @@ def _item(sig: Signal, change: SignalChange | None) -> dict:
 
 
 def split_readings(signals: list[Signal], since: pd.Timestamp, seen: dict | None) -> dict[str, list[dict]]:
-    """{"moved": new data and a different value, largest first; "unchanged": the rest;
+    """{"moved": new data and a different value, largest first; "same": a new reading that repeats the last value;
+    "stale": nothing published since the last edition, so it must never read as fresh;
     "background": monthly numbers with nothing new, which are context for the AI and not printed}."""
     signals = [s for s in signals if s.label not in NOT_IN_BRIEF]
     by_label = {s.label: s for s in signals}
@@ -146,32 +157,100 @@ def split_readings(signals: list[Signal], since: pd.Timestamp, seen: dict | None
     shown = {c.label for c in changes if c.delta != 0} | (released & MONTHLY)
     rest = [s for s in signals if s.label not in shown]
     return {"moved": moved,
-            "unchanged": [_item(s, None) for s in rest if s.label not in MONTHLY],
+            "same": [_item(s, None) for s in rest if s.label in released],
+            "stale": [_item(s, None) for s in rest if s.label not in released and s.label not in MONTHLY],
             "background": [_item(s, None) for s in rest if s.label in MONTHLY]}
 
 
 # ---------- watchlist
 
-def watchlist_items(prices: dict[str, pd.Series], names: dict[str, str], since: pd.Timestamp) -> list[dict]:
-    """Price moves for the tracked tickers, most unusual week first. "relevant" = a bigger move than that ticker's
-    typical one, either since the last edition or over the past week."""
-    out = []
+def _same_asset(s: pd.Series) -> pd.Series:
+    """History since the last impossible one-day jump. Yahoo sometimes hands a coin's symbol to another coin, and
+    that one jump would make every real move look tiny."""
+    ratio = s / s.shift()
+    breaks = s.index[(ratio > 20) | (ratio < 1 / 20)]
+    return s[breaks[-1]:] if len(breaks) else s
+
+
+def is_fund(name: str, kind: str) -> bool:
+    """Yahoo's type when it answered, else a guess from the name."""
+    return kind in ("ETF", "MUTUALFUND") if kind else bool(_FUND_NAME.search(name))
+
+
+def build_watchlist(prices: dict[str, pd.Series], names: dict[str, str], since: pd.Timestamp,
+                    kinds: dict[str, str] | None = None) -> dict:
+    """{"flagged": moves worth a line each; "funds": one sentence for funds that rose or fell together;
+    "also": other names up or down LISTED_WEEK% on the week; "quiet": how many are left; "unpriced": names}."""
+    rows, unpriced = [], []
+    week = pd.Timedelta(days=7)
     for ticker, name in names.items():
         s = prices.get(ticker)
-        if s is None or s.dropna().empty:
-            out.append({"signal": name, "now": "unavailable", "relevant": False, "rank": -1.0})
+        s = s.dropna() if s is not None else None
+        if s is None or s.empty:
+            unpriced.append(name)
             continue
-        s = s.dropna()
+        s = _same_asset(s)
         sig = Signal(name, s, "pct", None, "${:,.0f}" if s.iloc[-1] >= 1000 else "${:,.2f}", 1)
         change = next(iter(signal_changes([sig], since)), None)
-        week, then = pd.Timedelta(days=7), s.asof(s.index[-1] - pd.Timedelta(days=7))
-        typical = typical_move(s, week, "pct")
-        week_z = abs(compute_delta(float(s.iloc[-1]), float(then), "pct") / typical) if typical and then else 0.0
-        rank = max(week_z, abs(change.zscore) if change and change.zscore is not None else 0.0)
-        out.append({"signal": name, "now": sig.fmt.format(s.iloc[-1]),
-                    "change": change.delta_text if change else "no new price",
-                    "week": _week_change(sig), "relevant": rank >= 1, "rank": rank})
-    return sorted(out, key=lambda i: -i["rank"])
+        then = s.asof(s.index[-1] - week)
+        week_pct = compute_delta(float(s.iloc[-1]), float(then), "pct") if then and pd.notna(then) else 0.0
+        usual_week = typical_move(s, week, "pct")
+        rows.append({
+            "signal": name, "now": sig.fmt.format(s.iloc[-1]),
+            "change": change.delta_text if change else "no new price", "week": _week_change(sig),
+            "delta": change.delta if change else 0.0, "z": abs(change.zscore or 0.0) if change else 0.0,
+            "week_pct": week_pct, "week_z": abs(week_pct / usual_week) if usual_week else 0.0,
+            "fund": is_fund(name, (kinds or {}).get(ticker, "")),
+        })
+
+    # Funds rise and fall with the market, so several at once is one event, told in one line
+    movers = [r for r in rows if r["fund"] and r["z"] >= USUAL]
+    ups = [r for r in movers if r["delta"] > 0]
+    pack = ups if len(ups) * 2 >= len(movers) else [r for r in movers if r["delta"] < 0]
+    note = ""
+    if len(pack) >= 2:
+        deltas = pd.Series([r["delta"] for r in pack])
+        # One that moved far more than the rest is its own story
+        pack = [r for r in pack if abs(r["delta"] - deltas.median()) < abs(r["delta"]) / 2 or r["z"] < UNUSUAL]
+        deltas = pd.Series([r["delta"] for r in pack])
+        note = (f"Funds {'rose' if deltas.median() > 0 else 'fell'} about {abs(deltas.median()):.1f}% since "
+                f"{since:%a %b} {since.day} ({len(pack)} moved together, {deltas.min():+.1f}% to {deltas.max():+.1f}%)")
+    else:
+        pack = []
+
+    flagged = []
+    for r in (r for r in rows if not any(r is x for x in pack)):
+        big_week = not r["fund"] and abs(r["week_pct"]) >= BIG_WEEK and r["week_z"] >= BIG_WEEK_MIN
+        if r["z"] >= (UNUSUAL if r["fund"] else USUAL):
+            r["why"] = "bigger move than usual"
+        elif big_week or r["week_z"] >= UNUSUAL:
+            r["why"] = "big week"
+        else:
+            continue
+        flagged.append(r)
+    rest = [r for r in rows if not any(r is x for x in pack + flagged)]
+    also = sorted((r for r in rest if abs(r["week_pct"]) >= LISTED_WEEK), key=lambda r: -abs(r["week_pct"]))
+    public = ("signal", "now", "change", "week", "why")
+    return {"flagged": [{k: r[k] for k in public} for r in
+                        sorted(flagged, key=lambda r: -max(r["z"], r["week_z"]))],
+            "funds": note,
+            "also": [{"signal": r["signal"], "week": r["week"]} for r in also],
+            "quiet": len(rest) - len(also),
+            "unpriced": unpriced}
+
+
+def watchlist_quiet_line(watch: dict) -> str:
+    parts = []
+    if watch["also"]:
+        parts.append(f"Also moved {LISTED_WEEK:.0f}% or more this week: "
+                     + "; ".join(f"{a['signal']} {a['week']}" for a in watch["also"][:MAX_LISTED])
+                     + (f"; and {len(watch['also']) - MAX_LISTED} more" if len(watch["also"]) > MAX_LISTED else ""))
+    if watch["quiet"]:
+        word = "other" if watch["also"] or watch["flagged"] or watch["funds"] else "name"
+        parts.append(f"{watch['quiet']} {word}{'' if watch['quiet'] == 1 else 's'} within normal range")
+    if watch["unpriced"]:
+        parts.append("no price found for " + ", ".join(watch["unpriced"]))
+    return "; ".join(parts) + "." if parts else ""
 
 
 # ---------- lines computed from the data (no AI)
@@ -193,7 +272,7 @@ def borrowing_line(prime: float | None) -> str:
             f"3 points, so up to {prime + 3:.2f}% today, and the rate moves when prime does.")
 
 
-def fallback_lead(moved: list[dict], unchanged: list[dict], score: float | None, zone: str | None) -> dict[str, str]:
+def fallback_lead(moved: list[dict], same: list[dict], score: float | None, zone: str | None) -> dict[str, str]:
     """Interpretation built by rule, for when the AI is unavailable."""
     big = [m for m in moved if m.get("size_vs_typical") in ("large", "notable")]
     top = (big or moved)[:4]
@@ -211,7 +290,7 @@ def fallback_lead(moved: list[dict], unchanged: list[dict], score: float | None,
     if score is not None:
         meaning += f" Overall risk is {score:.0f}/100 ({SCORE_BASIS}), in the {zone} zone."
     lead["what_it_means"] = meaning
-    quiet = [m["signal"] for m in moved if m.get("size_vs_typical") == "small"] + [u["signal"] for u in unchanged]
+    quiet = [m["signal"] for m in moved if m.get("size_vs_typical") == "small"] + [u["signal"] for u in same]
     if quiet:
         lead["what_did_not_change"] = "Little or no change in " + "; ".join(quiet[:6]) + "."
     return lead

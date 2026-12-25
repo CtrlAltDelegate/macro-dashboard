@@ -34,7 +34,7 @@ SUMMARY_FIELDS = (
 # The emailed brief: interpretation first, no restating of the table
 BRIEF_FIELDS = (
     "what_changed", "what_it_means", "what_did_not_change", "what_to_watch",
-    "drivers_paragraph", "asset_implications",
+    "drivers_paragraph", "headlines_used", "asset_implications",
 )
 
 
@@ -235,24 +235,27 @@ def generate_brief_interpretation(
     force_refresh: bool = False,
 ) -> dict[str, str] | None:
     """The emailed brief's lead: what changed since the last edition, what it means, what did not change.
-    `readings` holds "since", "moved", "unchanged", "background_monthly", "macro_risk", "rate_outlook", "watchlist".
+    `readings` holds "since", "moved", "new_reading_same_value", "no_new_data", "macro_risk", "rate_outlook", "watchlist".
     Returns None without an API key, {"_error": ...} on failure."""
     prompt = f"""You are a calm macro research assistant writing the opening of a short market brief that comes out three times a week. The reader wants interpretation, not numbers: a full table follows your text, so use a number only where the point needs it. Based ONLY on the data and headlines below. No hype, no dramatic certainty, plain English (10th-grade level); explain any jargon in a few words. Do not make up numbers.
 
-DATA ("moved" = changed since the last edition on {readings.get('since')}, most unusual first; "size_vs_typical" compares the move with that series' normal move; "unchanged" = no new data or same value; "background_monthly" = old monthly numbers already reported, use them only as context and never present them as news; "watchlist" = prices the reader follows):
+DATA ("moved" = changed since the last edition on {readings.get('since')}, most unusual first; "size_vs_typical" compares the move with that series' normal move; "new_reading_same_value" = a fresh reading that repeated the last value; "no_new_data" = nothing published since the last edition; "watchlist" = prices the reader follows, where "flagged" are the unusual ones):
 {json.dumps(readings, indent=0)}
 
 RECENT HEADLINES:
 {_news_text(news_items)}
 
+RULE FOR OLD DATA, in every field: never imply a fresh reading for anything in "no_new_data". Do not say it "stayed", "held", "remained" or "is steady", because nobody has measured it since. Either leave it out or give its date, for example "claims were 181K in the week ended Dec 19, with no new reading since". Leaving it out is usually best.
+
 Respond with JSON containing these fields:
 {{
   "what_changed": "2-3 sentences on what moved since the last edition, using ONLY 'moved'. Lead with 'large' and 'notable' moves and skip 'small' ones. If nothing was large or notable, say it was a quiet stretch. Max 70 words.",
   "what_it_means": "2-4 sentences connecting the moves: what story they tell together, whether they agree or conflict, and whether they change the overall risk picture. If they do not, say so plainly. Max 90 words.",
-  "what_did_not_change": "1-2 sentences on the important things that held steady and why that matters. Max 45 words.",
+  "what_did_not_change": "1-2 sentences on what held steady and why that matters, drawn from 'new_reading_same_value' and small moves in 'moved'. Max 45 words.",
   "what_to_watch": "1-2 sentences on what would change this view next. Max 45 words.",
   "drivers_paragraph": "1-2 sentences linking headlines to the moves, or an empty string if they do not clearly connect. Max 50 words.",
-  "asset_implications": "1-3 sentences on what conditions mean for broad asset classes and for any watchlist price with 'relevant': true. General interpretation, not investment advice; do not tell the reader to buy or sell. Max 70 words."
+  "headlines_used": "The numbers of the headlines you referred to anywhere above, comma-separated, e.g. '1, 3'. Empty string if none.",
+  "asset_implications": "1-3 sentences on what conditions mean for broad asset classes and for any 'flagged' watchlist price. General interpretation, not investment advice; do not tell the reader to buy or sell. Max 70 words."
 }}"""
     return _generate(prompt, BRIEF_FIELDS, report_date, _cache_key(readings, news_items), force_refresh)
 
