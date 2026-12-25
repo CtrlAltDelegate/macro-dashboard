@@ -31,13 +31,21 @@ SUMMARY_FIELDS = (
     "executive_summary", "what_changed", "what_to_watch",
     "drivers_paragraph", "chart_insights", "asset_implications",
 )
-# Structured output: the response is guaranteed to be JSON with exactly these string fields.
-_SUMMARY_SCHEMA = {
-    "type": "object",
-    "properties": {field: {"type": "string"} for field in SUMMARY_FIELDS},
-    "required": list(SUMMARY_FIELDS),
-    "additionalProperties": False,
-}
+# The emailed brief: interpretation first, no restating of the table
+BRIEF_FIELDS = (
+    "what_changed", "what_it_means", "what_did_not_change", "what_to_watch",
+    "drivers_paragraph", "asset_implications",
+)
+
+
+def _schema(fields: tuple[str, ...]) -> dict[str, Any]:
+    """Structured output: the response is guaranteed to be JSON with exactly these string fields."""
+    return {
+        "type": "object",
+        "properties": {field: {"type": "string"} for field in fields},
+        "required": list(fields),
+        "additionalProperties": False,
+    }
 
 
 def claude_api_key() -> str:
@@ -45,9 +53,9 @@ def claude_api_key() -> str:
     return config.get_secret("CLAUDE_API_KEY") or config.get_secret("ANTHROPIC_API_KEY")
 
 
-def _create(client, model: str, prompt: str):
+def _create(client, model: str, prompt: str, fields: tuple[str, ...]):
     """One Messages API call with the options this model supports."""
-    output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": _SUMMARY_SCHEMA}}
+    output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": _schema(fields)}}
     if model in _EFFORT_MODELS:
         output_config["effort"] = EFFORT
     request = dict(
@@ -187,17 +195,6 @@ def generate_ai_summary(
     Uses a single low-cost LLM call. Cached by (report_date, content hash).
     Returns None if no API key or on error.
     """
-    report_date = report_date or date.today().isoformat()
-    key = _cache_key(signals, news_items)
-    if not force_refresh:
-        cached = _read_cache(report_date, key)
-        if cached:
-            return cached
-
-    api_key = claude_api_key()
-    if not api_key:
-        return None
-
     # Build compact prompt; changes get their own section so "what changed" is grounded in real moves
     current = {k: v for k, v in signals.items() if k not in ("changes", "changes_since")}
     signals_str = json.dumps(current, indent=0)
@@ -206,9 +203,7 @@ def generate_ai_summary(
                        + json.dumps(signals.get("changes") or [], indent=0))
     else:
         changes_str = "Not provided."
-    news_str = ""
-    for i, a in enumerate(news_items[:5], 1):
-        news_str += f"{i}. [{a.get('source','')}] {a.get('title','')}\n   {a.get('summary','')}\n"
+    news_str = _news_text(news_items)
     prompt = f"""You are a calm macro research assistant. Based ONLY on the following compact macro signals and headlines, write a brief interpretation. No hype, no dramatic certainty, plain English (10th-grade level). Do not make up numbers.
 
 MACRO SIGNALS (current readings):
@@ -229,7 +224,55 @@ Respond with JSON containing these fields:
   "chart_insights": "3-5 short bullet points: what the key charts (liquidity and net liquidity, macro risk, yield curve 10Y-3M and 10Y-2Y, credit spreads, financial conditions, labor incl. the Sahm rule, rotation) say about today's economy. Reference specific signals from the payload. Max 150 words total.",
   "asset_implications": "One short paragraph (2-4 sentences): Given current conditions, what asset class tilts or pivots might be worth considering? Phrase as thoughtful interpretation, e.g. 'Due to [X], one might consider tilting toward [Y].' Reference specific signals. Not investment advice. Max 100 words."
 }}"""
+    return _generate(prompt, SUMMARY_FIELDS, report_date, _cache_key(signals, news_items), force_refresh)
 
+
+def generate_brief_interpretation(
+    readings: dict[str, Any],
+    news_items: list[dict[str, str]],
+    report_date: str,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, str] | None:
+    """The emailed brief's lead: what changed since the last edition, what it means, what did not change.
+    `readings` holds "since", "moved", "unchanged", "background_monthly", "macro_risk", "rate_outlook", "watchlist".
+    Returns None without an API key, {"_error": ...} on failure."""
+    prompt = f"""You are a calm macro research assistant writing the opening of a short market brief that comes out three times a week. The reader wants interpretation, not numbers: a full table follows your text, so use a number only where the point needs it. Based ONLY on the data and headlines below. No hype, no dramatic certainty, plain English (10th-grade level); explain any jargon in a few words. Do not make up numbers.
+
+DATA ("moved" = changed since the last edition on {readings.get('since')}, most unusual first; "size_vs_typical" compares the move with that series' normal move; "unchanged" = no new data or same value; "background_monthly" = old monthly numbers already reported, use them only as context and never present them as news; "watchlist" = prices the reader follows):
+{json.dumps(readings, indent=0)}
+
+RECENT HEADLINES:
+{_news_text(news_items)}
+
+Respond with JSON containing these fields:
+{{
+  "what_changed": "2-3 sentences on what moved since the last edition, using ONLY 'moved'. Lead with 'large' and 'notable' moves and skip 'small' ones. If nothing was large or notable, say it was a quiet stretch. Max 70 words.",
+  "what_it_means": "2-4 sentences connecting the moves: what story they tell together, whether they agree or conflict, and whether they change the overall risk picture. If they do not, say so plainly. Max 90 words.",
+  "what_did_not_change": "1-2 sentences on the important things that held steady and why that matters. Max 45 words.",
+  "what_to_watch": "1-2 sentences on what would change this view next. Max 45 words.",
+  "drivers_paragraph": "1-2 sentences linking headlines to the moves, or an empty string if they do not clearly connect. Max 50 words.",
+  "asset_implications": "1-3 sentences on what conditions mean for broad asset classes and for any watchlist price with 'relevant': true. General interpretation, not investment advice; do not tell the reader to buy or sell. Max 70 words."
+}}"""
+    return _generate(prompt, BRIEF_FIELDS, report_date, _cache_key(readings, news_items), force_refresh)
+
+
+def _news_text(news_items: list[dict[str, str]]) -> str:
+    return "".join(f"{i}. [{a.get('source', '')}] {a.get('title', '')}\n   {a.get('summary', '')}\n"
+                   for i, a in enumerate(news_items[:5], 1))
+
+
+def _generate(prompt: str, fields: tuple[str, ...], report_date: str | None, key: str,
+              force_refresh: bool) -> dict[str, str] | None:
+    """Cached model call returning {field: text}. None without an API key, {"_error": ...} on failure."""
+    report_date = report_date or date.today().isoformat()
+    if not force_refresh:
+        cached = _read_cache(report_date, key)
+        if cached:
+            return cached
+    api_key = claude_api_key()
+    if not api_key:
+        return None
     try:
         import anthropic
 
@@ -240,7 +283,7 @@ Respond with JSON containing these fields:
         msg = None
         for model in models_to_try:
             try:
-                msg = _create(client, model, prompt)
+                msg = _create(client, model, prompt, fields)
                 break
             except anthropic.NotFoundError:
                 continue  # retired / unknown model ID: try the next one
@@ -265,7 +308,7 @@ Respond with JSON containing these fields:
                 return "\n".join(str(x).strip() for x in v if str(x).strip()).strip()
             return str(v).strip()
 
-        out = {field: _to_str(data.get(field)) for field in SUMMARY_FIELDS}
+        out = {field: _to_str(data.get(field)) for field in fields}
         _write_cache(report_date, key, out)
         return out
     except Exception as e:

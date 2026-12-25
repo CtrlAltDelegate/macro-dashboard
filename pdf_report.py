@@ -84,6 +84,8 @@ class SummarySection(TypedDict, total=False):
     ai_summary: dict | None  # executive_summary, what_changed, what_to_watch, drivers_paragraph
     macro_drivers: list | None  # [{title, source, date, link, summary}]
     changes_since: str | None  # e.g. "Tue Oct 13"
+    lead: list | None  # [(title, text)] interpretation shown before any numbers
+    unchanged: str | None  # one quiet line under the changes table
     changes: list | None  # [{signal, now, change, size_vs_typical?, direction?}] largest unusual moves first
 
 
@@ -356,6 +358,10 @@ def build_dashboard_pdf(
         story.append(rule_table)
         story.append(Spacer(1, 0.25 * inch))
 
+        for lead_title, lead_text in first.get("lead") or []:
+            story.append(Paragraph(_escape(lead_title), snapshot_heading_style))
+            story.append(Paragraph(_escape(lead_text).replace("\n", "<br/>"), body_style))
+
         snapshot = first.get("snapshot") or {}
         _add_snapshot_table(
             story, snapshot,
@@ -364,6 +370,8 @@ def build_dashboard_pdf(
         if first.get("changes_since"):
             _add_changes_table(story, first["changes_since"], first.get("changes") or [],
                                snapshot_heading_style, snapshot_value_style)
+        if first.get("unchanged"):
+            story.append(Paragraph(_escape(first["unchanged"]), placeholder_style))
 
         # Macro Radar image
         radar_bytes = first.get("radar_png_bytes")

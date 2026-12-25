@@ -64,6 +64,28 @@ def test_signal_without_new_data_is_skipped():
     assert signal_changes([Signal("CPI", monthly, "%", True)], pd.Timestamp("2026-09-15")) == []
 
 
+def test_changes_use_publication_dates_not_observation_dates():
+    since = pd.Timestamp("2026-12-16")                                     # Wed edition, read on Fri Dec 18
+    claims = pd.Series(np.arange(60.0) + 200, index=pd.date_range(end="2026-12-12", periods=60, freq="W-SAT"))
+    got = signal_changes([Signal("Jobless Claims", claims, "k", True, "{:,.0f}K", 5)], since)
+    assert [c.delta_text for c in got] == ["+1K"]                          # released Thu Dec 17
+    cpi = pd.Series(np.linspace(2, 3, 30), index=pd.date_range(end="2026-11-01", periods=30, freq="MS"))
+    sig = Signal("CPI YoY", cpi, "%", True, "{:.1f}%", 42)
+    assert signal_changes([sig], pd.Timestamp("2026-12-11")) != []         # out mid-December
+    assert signal_changes([sig], since) == []                              # already known by the 16th
+    yields = _daily(np.linspace(4, 5, 200), "2026-03-16")[:"2026-12-18"]   # Friday's close, Monday's brief
+    assert signal_changes([Signal("10Y", yields, "%", None, lag_days=1)], yields.index[-1]) != []
+
+
+def test_seen_values_override_the_estimate():
+    s = _daily(np.linspace(1, 2, 100))
+    sig = Signal("X", s, "pts", True, lag_days=1)
+    seen = {"X": {"as_of": s.index[-1].date().isoformat(), "value": 2.0}}
+    assert signal_changes([sig], s.index[-1], seen) == []
+    seen["X"] = {"as_of": s.index[-5].date().isoformat(), "value": 1.5}
+    assert signal_changes([sig], s.index[-1], seen)[0].delta == pytest.approx(0.5)
+
+
 def test_collect_signals_from_fake_fred(fake_fred):
     import data.fred_data as fd
     from models import compute_risk_model, warmup_start

@@ -20,9 +20,10 @@ from .timeseries import change_over
 class Signal:
     label: str
     series: pd.Series
-    unit: str                      # "%" level in percent (moves in bp), "pct" (moves in %), "pts" (moves in points)
+    unit: str                      # "%" level in percent (moves in bp), "pct" (moves in %), "pts" (moves in points), "k" (thousands), "score" (whole points)
     higher_is_worse: bool | None   # None = direction is neither good nor bad
     fmt: str = "{:.2f}"            # format for the current value
+    lag_days: int = 0              # typical days from observation date to publication (see PUBLICATION_LAG)
 
 
 @dataclass
@@ -36,20 +37,56 @@ class SignalChange:
     worse: bool | None    # True = moved in the risk-increasing direction
     as_of: pd.Timestamp
     fmt: str
+    then_as_of: pd.Timestamp | None = None
 
     @property
     def delta_text(self) -> str:
-        if self.delta == 0:
-            return "unch"
-        if self.unit == "%":
-            return f"{self.delta:+.0f}bp"
-        if self.unit == "pct":
-            return f"{self.delta:+.1f}%"
-        return f"{self.delta:+.2f}"
+        return format_delta(self.delta, self.unit)
 
     @property
     def now_text(self) -> str:
         return self.fmt.format(self.now)
+
+
+# FRED dates an observation by the period it describes, not the day it came out: November CPI is dated Nov 1 and
+# released mid-December. Comparing raw dates with the last issue would therefore never show monthly data as new, and
+# would drop weekly data and Friday's closes. These are typical calendar-day delays; unlisted signals use 1 (next day).
+PUBLICATION_LAG = {
+    "Net Liquidity": 1,       # Wednesday level, out Thursday
+    "NFCI": 5,                # week ending Friday, out the next Wednesday
+    "Jobless Claims": 5,      # week ending Saturday, out the next Thursday
+    "30Y Mortgage": 0,
+    "Broad Dollar": 3,
+    "10Y Term Premium": 5,
+    "CPI YoY": 42,
+    "Unemployment": 35,
+    "Sahm Rule": 35,
+    "Building Permits": 48,
+    "Lending Standards": 35,
+}
+
+
+def compute_delta(now: float, then: float, unit: str) -> float:
+    """Change in display units; moves smaller than the display precision count as 0 (no "-0bp" with a color)."""
+    if unit == "pct":
+        delta = (now - then) / abs(then) * 100
+    else:
+        delta = (now - then) * (100 if unit == "%" else 1)
+    return 0.0 if abs(delta) < {"%": 0.5, "pct": 0.05, "k": 0.5, "score": 0.5}.get(unit, 0.005) else float(delta)
+
+
+def format_delta(delta: float, unit: str) -> str:
+    if delta == 0:
+        return "unch"
+    if unit == "%":
+        return f"{delta:+.0f}bp"
+    if unit == "pct":
+        return f"{delta:+.1f}%"
+    if unit == "score":
+        return f"{delta:+.0f}"
+    if unit == "k":
+        return f"{delta:+.0f}K"
+    return f"{delta:+.2f}"
 
 
 def last_issue_date(today: pd.Timestamp | None = None) -> pd.Timestamp:
@@ -89,7 +126,7 @@ def collect_signals(
     net_liq = compute_net_liquidity(liquidity_full) if liquidity_full is not None else None
     cpi = _col(risk_full, "INFLATION")
     out += [
-        ("Market Risk Level", thermo, "pts", True, "{:.0f}/100"),
+        ("Market Risk Level", thermo, "score", True, "{:.0f}/100"),
         ("Net Liquidity", net_liq / 1e6 if net_liq is not None and not net_liq.empty else None, "pct", False, "${:.2f}T"),
         ("10Y – 3M", spread, "%", False, "{:.2f}%"),
         ("10Y – 2Y", _col(yield_df, "T10Y2Y"), "%", False, "{:.2f}%"),
@@ -100,6 +137,7 @@ def collect_signals(
         ("CPI YoY", change_over(cpi) if cpi is not None else None, "%", True, "{:.1f}%"),
         ("Unemployment", _col(risk_full, "UNEMPLOYMENT"), "%", True, "{:.1f}%"),
         ("Sahm Rule", mi.get("SAHMREALTIME"), "pts", True, "{:.2f}"),
+        ("Jobless Claims", mi["ICSA"] / 1000 if mi.get("ICSA") is not None else None, "k", True, "{:,.0f}K"),
         ("HY OAS", _col(risk_full, "CREDIT_STRESS"), "%", True, "{:.2f}%"),
         ("IG OAS", mi.get("BAMLC0A0CM"), "%", True, "{:.2f}%"),
         ("NFCI", _col(risk_full, "CREDIT_TIGHTENING"), "pts", True, "{:.3f}"),
@@ -114,7 +152,7 @@ def collect_signals(
         ("WTI Oil", _col(oil_df, "DCOILWTICO"), "pct", None, "${:.2f}"),
     ]
     return [
-        Signal(label, s.dropna(), unit, worse, fmt)
+        Signal(label, s.dropna(), unit, worse, fmt, PUBLICATION_LAG.get(label, 1))
         for label, s, unit, worse, fmt in out
         if s is not None and not s.dropna().empty
     ]
@@ -128,33 +166,48 @@ def _move(series: pd.Series, horizon: pd.Timedelta, unit: str) -> pd.Series:
     return moves * 100 if unit == "%" else moves
 
 
-def signal_changes(signals: list[Signal], since: pd.Timestamp) -> list[SignalChange]:
-    """Each signal's change since `since`, largest unusual moves first. Signals without data at `since` are skipped."""
+def typical_move(series: pd.Series, horizon: pd.Timedelta, unit: str) -> float | None:
+    """Root-mean-square of past moves over the same horizon. Unlike the standard deviation it includes drift, so
+    steady-trending series don't get a near-zero yardstick (and huge scores)."""
+    if horizon < pd.Timedelta(days=1):
+        return None
+    hist = _move(series, horizon, unit)
+    if len(hist) < 20:
+        return None
+    typical = float(np.sqrt(np.mean(np.square(hist.to_numpy()))))
+    return typical if np.isfinite(typical) and typical > 0 else None
+
+
+def signal_changes(
+    signals: list[Signal],
+    since: pd.Timestamp,
+    seen: dict[str, dict] | None = None,
+) -> list[SignalChange]:
+    """Each signal's change since `since`, largest unusual moves first. Signals with nothing new are skipped.
+
+    `seen` is what the previous issue actually reported, {label: {"as_of": date, "value": float}}. Where it has a
+    signal, that is the comparison; otherwise what was public at `since` is estimated from the publication lag.
+    """
     since = pd.Timestamp(since)
     changes = []
     for sig in signals:
         s = sig.series
-        if s.index[-1] <= since:
-            continue  # no new observation since the reference date
-        then = s.asof(since)
-        if pd.isna(then):
-            continue
-        now = float(s.iloc[-1])
-        if sig.unit == "pct":
-            if then == 0:
-                continue
-            delta = (now - then) / abs(then) * 100
+        prev = (seen or {}).get(sig.label)
+        if prev:
+            then_date, then = pd.Timestamp(prev["as_of"]), float(prev["value"])
         else:
-            delta = (now - then) * (100 if sig.unit == "%" else 1)
-        # Moves smaller than the display precision count as unchanged (no "-0bp" with a red/green color)
-        if abs(delta) < {"%": 0.5, "pct": 0.05}.get(sig.unit, 0.005):
-            delta = 0.0
-        horizon = s.index[-1] - since
-        hist = _move(s, horizon, sig.unit) if horizon >= pd.Timedelta(days=1) else pd.Series(dtype=float)
-        # Typical move size = root-mean-square of past moves over the same horizon. Unlike the standard
-        # deviation it includes drift, so steady-trending series don't get a near-zero yardstick (and huge scores).
-        typical = float(np.sqrt(np.mean(np.square(hist.to_numpy())))) if len(hist) >= 20 else np.nan
-        z = float(delta / typical) if typical and np.isfinite(typical) and typical > 0 else None
+            known = s[:since - pd.Timedelta(days=sig.lag_days)]
+            if known.empty:
+                continue
+            then_date, then = known.index[-1], float(known.iloc[-1])
+        if s.index[-1] <= then_date:
+            continue  # nothing published since the reference date
+        now = float(s.iloc[-1])
+        if sig.unit == "pct" and then == 0:
+            continue
+        delta = compute_delta(now, then, sig.unit)
+        typical = typical_move(s, s.index[-1] - then_date, sig.unit)
+        z = delta / typical if typical else None
         worse = None if sig.higher_is_worse is None or delta == 0 else bool((delta > 0) == sig.higher_is_worse)
-        changes.append(SignalChange(sig.label, now, float(then), float(delta), sig.unit, z, worse, s.index[-1], sig.fmt))
+        changes.append(SignalChange(sig.label, now, then, delta, sig.unit, z, worse, s.index[-1], sig.fmt, then_date))
     return sorted(changes, key=lambda c: -abs(c.zscore) if c.zscore is not None else 0.0)

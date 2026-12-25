@@ -8,6 +8,12 @@ from __future__ import annotations
 
 import pandas as pd
 
+# The score ranks today's composite against this many years. A 1-year window saturated near 100 for weeks whenever
+# risk was rising, so it could not tell mild stress from serious stress.
+SCORE_YEARS = 10
+SCORE_WINDOW = pd.Timedelta(days=round(365.25 * SCORE_YEARS))
+SCORE_BASIS = f"percentile vs. last {SCORE_YEARS} years"
+
 # (low, high, label) on the 0–100 scale
 RISK_ZONES = [
     (0, 20, "Very Low Risk"),
@@ -59,7 +65,7 @@ def stable_zone_index(scores: pd.Series, min_obs: int = 10) -> pd.Series:
 
 def compute_risk_thermostat(
     macro_risk_composite: pd.Series,
-    window: pd.Timedelta = pd.Timedelta(days=365),
+    window: pd.Timedelta = SCORE_WINDOW,
 ) -> pd.Series:
     """
     Map standardized macro risk composite to 0–100 scale using a rolling (calendar-window) percentile.

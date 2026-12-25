@@ -1,7 +1,7 @@
 """
 Chart 2 — Macro Risk Dashboard (raw standardized composite + ROC composite).
 
-Pillars: GDP, Unemployment, Inflation, Credit Tightening (NFCI), Liquidity, Credit Stress.
+Pillars: GDP, Unemployment, Inflation, Credit Tightening (NFCI), Liquidity, Credit Spread (Baa - 10Y).
 Rising composite = macro deterioration; falling = stabilization.
 
 Each pillar is first turned into a stationary signal (trending levels like CPI or the Fed balance
@@ -13,6 +13,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .thermostat import SCORE_YEARS
 from .timeseries import change_over
 
 # Rolling window for pillar z-scores (calendar time, so it means the same for daily/weekly/monthly data)
@@ -20,8 +21,8 @@ ZSCORE_WINDOW = pd.Timedelta(days=3 * 365)
 # Fewest pillars that must be present on a date for the composite to be defined
 MIN_PILLARS = 3
 # History the composite + thermostat need before the first displayed date:
-# 1y for YoY transforms + z-score window + 1y thermostat percentile window.
-WARMUP = pd.DateOffset(years=5)
+# 1y for YoY transforms + z-score window + the score's percentile window.
+WARMUP = pd.DateOffset(years=1 + 3 + SCORE_YEARS)
 
 # column: (transform, higher_is_worse)
 #   "yoy"  = % change vs. 1y ago (for trending levels)
@@ -33,7 +34,8 @@ PILLARS: dict[str, tuple[str, bool]] = {
     "INFLATION": ("yoy", True),          # CPI inflation
     "CREDIT_TIGHTENING": ("level", True),  # NFCI: positive = tighter than average
     "LIQUIDITY": ("yoy", False),         # Fed balance sheet growth; expanding = less risk
-    "CREDIT_STRESS": ("level", True),    # HY OAS
+    # Baa - 10Y spread, not HY OAS: FRED cut HY OAS to ~3 years of history, too short for a 10-year score
+    "CREDIT_SCORE": ("level", True),
 }
 
 
