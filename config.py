@@ -131,11 +131,11 @@ BEAR_MARKET_THRESHOLD = 0.20  # 20%+ peak-to-trough decline
 
 # Fiscal tab — deficit, debt, interest burden
 # FYFSGDA188S = Federal Surplus or Deficit [-] as % of GDP (annual; deficit negative → use -series for Deficit % GDP)
-# FYGFDPUN = Federal Debt as Percent of GDP (annual)
+# FYGFGDQ188S = Federal debt held by the public as % of GDP (quarterly). Not FYGFDPUN: that one is in millions of dollars
 # B091RC1Q027SBEA = Federal net interest (quarterly, billions); GDP = quarterly GDP for interest % GDP
 FRED_FISCAL = {
     "DEFICIT_PCT_GDP": "FYFSGDA188S",   # Surplus/Deficit as % GDP (deficit = negative)
-    "DEBT_PCT_GDP": "FYGFDPUN",         # Debt as % of GDP
+    "DEBT_PCT_GDP": "FYGFGDQ188S",      # Debt held by the public as % of GDP
     "NET_INTEREST": "B091RC1Q027SBEA",  # Net interest outlays (quarterly, billions)
     "GDP": "GDP",                       # Quarterly GDP (billions, SAAR) for interest burden
 }
