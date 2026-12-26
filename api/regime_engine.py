@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 import config as dashboard_config
 from data import fetch_yield_curve_data, fetch_macro_risk_data, fetch_liquidity_data
+from models import credit_stress
 from . import models_db as m
 
 
@@ -116,11 +117,12 @@ def _derive_auto_signals() -> list[dict]:
                 hy = risk_df["CREDIT_STRESS"].dropna()
                 if not hy.empty:
                     val = float(hy.iloc[-1])
-                    stance = "bearish" if val >= 5 else ("bullish" if val < 3.5 else "neutral")
+                    stance = {"Low": "bullish", "Moderate": "neutral", "High": "bearish"}[credit_stress(val)]
                     out.append({
                         "name": "Credit Spreads (HY OAS)", "category": "credit",
                         "current_value": f"{val:.2f}%", "stance": stance,
-                        "notes": "Reference: <3.5% calm, >=5% stress rising, >=7% high stress.",
+                        "notes": f"Reference: <{dashboard_config.HY_OAS_MODERATE:g}% low stress, "
+                                 f">={dashboard_config.HY_OAS_HIGH:g}% high stress.",
                     })
             if "CREDIT_TIGHTENING" in risk_df.columns:
                 nfci = risk_df["CREDIT_TIGHTENING"].dropna()

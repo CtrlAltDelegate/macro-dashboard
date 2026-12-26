@@ -132,11 +132,11 @@ BEAR_MARKET_THRESHOLD = 0.20  # 20%+ peak-to-trough decline
 # Fiscal tab — deficit, debt, interest burden
 # FYFSGDA188S = Federal Surplus or Deficit [-] as % of GDP (annual; deficit negative → use -series for Deficit % GDP)
 # FYGFGDQ188S = Federal debt held by the public as % of GDP (quarterly). Not FYGFDPUN: that one is in millions of dollars
-# B091RC1Q027SBEA = Federal net interest (quarterly, billions); GDP = quarterly GDP for interest % GDP
+# A091RC1Q027SBEA = Federal interest payments, total rather than net of interest received (FRED has no current net series)
 FRED_FISCAL = {
     "DEFICIT_PCT_GDP": "FYFSGDA188S",   # Surplus/Deficit as % GDP (deficit = negative)
     "DEBT_PCT_GDP": "FYGFGDQ188S",      # Debt held by the public as % of GDP
-    "NET_INTEREST": "B091RC1Q027SBEA",  # Net interest outlays (quarterly, billions)
+    "INTEREST": "A091RC1Q027SBEA",      # Interest payments (quarterly, billions, annual rate)
     "GDP": "GDP",                       # Quarterly GDP (billions, SAAR) for interest burden
 }
 
@@ -156,6 +156,14 @@ FRED_MODEL_INPUTS = {
     "MORTGAGE30US": "30-year fixed mortgage rate (weekly)",
 }
 
+# High-yield spread levels (%), used by the status chip, the chart lines and the API signal:
+# below MODERATE is Low stress, from HIGH up is High
+HY_OAS_MODERATE = 4.0
+HY_OAS_HIGH = 6.0
+# Macro radar's credit score: (spread %, risk 0-100) points joined by straight lines, then points of risk per % beyond
+HY_RADAR_POINTS = ((0.0, 15.0), (3.0, 25.0), (7.0, 80.0))
+HY_RADAR_SLOPE_ABOVE = 7.5
+
 # Emailed brief only: FRED series beyond the ones above
 FRED_BRIEF = {
     "DFII10": "DFII10",          # 10-Year TIPS (real) yield
@@ -165,6 +173,49 @@ FRED_BRIEF = {
 }
 # Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
 BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
+
+# Expected unit and plausible range of every FRED series, in FRED's own units and signs (checked in models/units.py).
+# Wide on purpose: each covers the series' full history with room to spare, so only a wrong scale trips it.
+_PCT = "percent"
+SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
+    "SP500": ("index points", 100, 50_000),
+    "UNRATE": (_PCT, 0, 40),
+    "CPIAUCSL": ("index, 1982-84 = 100", 10, 1_500),
+    "CPILFESL": ("index, 1982-84 = 100", 10, 1_500),
+    "FEDFUNDS": (_PCT, -2, 30),
+    "DFF": (_PCT, -2, 30),
+    "M2SL": ("billions of dollars", 100, 100_000),
+    "GDPC1": ("billions of 2017 dollars", 1_000, 100_000),
+    "GDP": ("billions of dollars", 100, 150_000),
+    "NFCI": ("index, 0 = average", -5, 10),
+    "WALCL": ("millions of dollars", 300_000, 40_000_000),
+    "WTREGEN": ("millions of dollars", 1_000, 10_000_000),
+    "RRPONTSYD": ("billions of dollars", 0, 10_000),
+    "BAMLH0A0HYM2": (_PCT, 0, 30),
+    "BAMLC0A0CM": (_PCT, 0, 15),
+    "BAA10Y": (_PCT, 0, 15),
+    "DGS10": (_PCT, -2, 25),
+    "DGS2": (_PCT, -2, 25),
+    "DGS3MO": (_PCT, -2, 25),
+    "T10Y2Y": ("percentage points", -10, 10),
+    "DFII10": (_PCT, -10, 15),
+    "T10YIE": (_PCT, -5, 15),
+    "THREEFYTP10": (_PCT, -5, 10),
+    "MORTGAGE30US": (_PCT, 0, 30),
+    "DPRIME": (_PCT, 0, 35),
+    "ICSA": ("claims", 50_000, 20_000_000),
+    "SAHMREALTIME": ("percentage points", -5, 20),
+    "PERMIT": ("thousands of units", 100, 10_000),
+    "DRTSCILM": ("net percent", -100, 100),
+    "VIXCLS": ("index points", 1, 200),
+    "DTWEXBGS": ("index, 2006 = 100", 40, 300),
+    "DCOILWTICO": ("dollars per barrel", -100, 500),
+    "CBBTCUSD": ("dollars", 1, 10_000_000),
+    "USREC": ("0 or 1", 0, 1),
+    "FYFSGDA188S": ("percent of GDP", -50, 20),
+    "FYGFGDQ188S": ("percent of GDP", 5, 300),
+    "A091RC1Q027SBEA": ("billions of dollars", 1, 10_000),
+}
 
 
 def fred_series_ids() -> list[str]:

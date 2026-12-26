@@ -68,6 +68,8 @@ from data import (
 from models import (
     compute_risk_model,
     compute_net_liquidity,
+    credit_stress,
+    screen,
     collect_signals,
     signal_changes,
     last_issue_date,
@@ -439,7 +441,7 @@ def compute_risk(risk_full: pd.DataFrame, display_start: str | None) -> tuple[pd
     return compute_risk_model(risk_full, display_start)
 
 
-_data = load_all(lookback)
+_data, _unit_problems = screen(load_all(lookback))
 _empty_df, _empty_s = pd.DataFrame(), pd.Series(dtype=float)
 val_full = _data.get("val_full") if _data.get("val_full") is not None else _empty_df
 risk_full = _data.get("risk_full") if _data.get("risk_full") is not None else _empty_df
@@ -463,6 +465,9 @@ liquidity_df = _from(liquidity_full, obs_start)
 _failed = [name for name, value in _data.items() if value is None]
 if _failed:
     st.warning(f"Some data sources failed to load ({', '.join(_failed)}); charts that need them are hidden. See server logs.")
+if _unit_problems:
+    st.warning(_md("Left out of the charts, scores and AI summary, because the numbers are outside their expected range "
+                   "(a possible unit or data error): " + "; ".join(_unit_problems) + "."))
 
 
 @st.cache_data(ttl=86400)
@@ -613,13 +618,7 @@ if not risk_df.empty and "CREDIT_TIGHTENING" in risk_df.columns:
 if not risk_df.empty and "CREDIT_STRESS" in risk_df.columns:
     hy = risk_df["CREDIT_STRESS"].dropna()
     if not hy.empty:
-        s = hy.iloc[-1]
-        if s < 4:
-            credit_status = "Low"
-        elif s < 6:
-            credit_status = "Moderate"
-        else:
-            credit_status = "High"
+        credit_status = credit_stress(hy.iloc[-1])
 
 # Build readout chips (only show when we have data)
 chips = []
@@ -983,7 +982,8 @@ with tab_macro:
         dict(
             title="Credit Spreads",
             about="ICE BofA option-adjusted spreads for high-yield (red) and investment-grade (blue) corporate bonds. "
-                  "Rising spreads mean credit is getting more expensive. HY reference lines: 3% calm, 5% stress rising, 7% high stress.",
+                  f"Rising spreads mean credit is getting more expensive. HY reference lines: below {config.HY_OAS_MODERATE:g}% "
+                  f"low stress, {config.HY_OAS_HIGH:g}% and up high stress.",
             fig=build_credit_spreads_chart(risk_df, show_event_markers=show_event_markers, ig_series=_mi("BAMLC0A0CM")),
             key="credit", png_name="06_credit_spreads.png",
             missing="Not enough data for Credit Spreads. BAMLH0A0HYM2 (FRED) required.",
@@ -1262,12 +1262,12 @@ with tab_fiscal:
     st.header("Model Inputs", anchor=False)
     _def_pct = fiscal_df["DEFICIT_PCT_GDP"].dropna() if not fiscal_df.empty and "DEFICIT_PCT_GDP" in fiscal_df.columns else pd.Series(dtype=float)
     _debt_pct = fiscal_df["DEBT_PCT_GDP"].dropna() if not fiscal_df.empty and "DEBT_PCT_GDP" in fiscal_df.columns else pd.Series(dtype=float)
-    _net_int = fiscal_df["NET_INTEREST"].dropna() if not fiscal_df.empty and "NET_INTEREST" in fiscal_df.columns else pd.Series(dtype=float)
+    _interest = fiscal_df["INTEREST"].dropna() if not fiscal_df.empty and "INTEREST" in fiscal_df.columns else pd.Series(dtype=float)
     _int_pct = fiscal_df["INTEREST_PCT_GDP"].dropna() if not fiscal_df.empty and "INTEREST_PCT_GDP" in fiscal_df.columns else pd.Series(dtype=float)
     _model_input_cards([c for c in [
         _card("Annual Deficit % GDP", _def_pct, lambda v: f"{v:.2f}%", True, change="pp"),
         _card("Debt-to-GDP", _debt_pct, lambda v: f"{v:.1f}%", True, change="pp"),
-        _card("Net Interest ($B)", _net_int, lambda v: f"{v:,.1f}", True, change="pct"),
+        _card("Interest Payments ($B)", _interest, lambda v: f"{v:,.1f}", True, change="pct"),
         _card("Interest % GDP", _int_pct, lambda v: f"{v:.2f}%", True, change="pp"),
     ] if c is not None])
     st.divider()
@@ -1290,11 +1290,11 @@ with tab_fiscal:
             missing="Not enough fiscal data. Check FRED series FYGFGDQ188S (Debt % GDP).",
         ),
         dict(
-            title="Net Interest Burden (% of GDP)",
-            about="Federal net interest outlays as a share of GDP. Rising values reduce fiscal flexibility and raise long-term risk.",
+            title="Interest Burden (% of GDP)",
+            about="Total federal interest payments as a share of GDP. This is higher than the net interest figure in budget reports, which subtracts interest the government receives. Rising values reduce fiscal flexibility and raise long-term risk.",
             fig=build_interest_burden_chart(fiscal_df, show_event_markers=show_event_markers),
             key="fiscal_interest", png_name="fiscal_interest_burden.png",
-            missing="Not enough fiscal data. Check FRED series B091RC1Q027SBEA (Net interest) and GDP.",
+            missing="Not enough fiscal data. Check FRED series A091RC1Q027SBEA (interest payments) and GDP.",
         ),
     ])
 

@@ -24,7 +24,7 @@ Four tabs, plus a readout strip, optional AI interpretation, Macro Drivers headl
   - **Bitcoin Cycle Regression Model** — Fits historical bear-market loss % and bull-market gain multiple across completed 4-year halving cycles (regression on cycles 1–3), then projects the current cycle: live drawdown from cycle top, projected bottom band, days elapsed vs. historical bear durations, and a divergence flag comparing the current cycle's actual bull-market multiple to the model (n=3 — scenario anchor, not a forecast).
 - **Regimes & Bands** — S&P 500, BTC and oil shaded by Market Risk Level zone (a zone change must hold ~2 weeks, so brief crossings don't flicker), plus the **Rotation Ladder** (z-scored ETH/BTC → BTC/SPY → SPY/GLD → GLD/TLT), or a FRED-only regime chart when Yahoo is unavailable.
   - **Historical Bear Markets (S&P 500 / NASDAQ)** — Algorithmic peak-to-trough drawdown detection (≥20%) over full price history, shown as a descriptive reference (shaded chart + table of past bear markets' depth/duration) alongside the current drawdown from all-time high. Unlike the BTC cycle model, this is **not** a regression or projection — equities lack a halving-equivalent fixed cadence, so past bear markets are shown as-is rather than extrapolated.
-- **Fiscal** — deficit % GDP, debt-to-GDP, net interest % GDP.
+- **Fiscal** — deficit % GDP, debt-to-GDP (held by the public), interest payments % GDP.
 
 ## Setup
 
@@ -130,6 +130,10 @@ python -m pytest tests
 
 The suite covers the date-based YoY math, the risk model (warm-up, missing pillars, zones), net liquidity units, chart builders, the What changed signals, the AI prompt and model fallback (fake Anthropic client), the PDF, zone calibration, and headless runs of `app.py` with and without a FRED key. Network access is blocked during tests. GitHub Actions runs the suite on every push to `main` (`.github/workflows/tests.yml`).
 
+## Unit checks
+
+`SERIES_LIMITS` in `config.py` lists the unit and plausible range of every FRED series. If a value falls outside its range, the dashboard shows a warning and leaves that series out of the charts, scores and AI summary (`models/units.py`). A new series needs an entry there; a test enforces it.
+
 ## Zone calibration
 
 Do the Market Risk Level zones actually separate stock-market outcomes? With a FRED key:
@@ -161,6 +165,8 @@ Add `CLAUDE_API_KEY` (or `ANTHROPIC_API_KEY`) to Secrets the same way as `FRED_A
 ---
 
 ## KFH integration API (SummitPIC)
+
+> The API's offensive/neutral/defensive vote is **legacy**. The dashboard does not show it; use the Market Risk Level (0–100).
 
 A separate FastAPI service (`api/`) implements the KFH Integration Spec so this dashboard
 can plug into the Family Office Dashboard: `GET /health`, `GET /api/summary`, `GET /api/alerts`
