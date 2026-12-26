@@ -113,3 +113,19 @@ variables in `.env`; SMTP ones only when actually sending).
 To change the time, edit `schedule_brief.ps1` and run it again. To change the days, also edit the `cron` line in `brief.yml`
 and `BRIEF_DAYS` in `brief_content.py`. Note: GitHub disables scheduled
 workflows in repos with no activity for 60 days; re-enable from the Actions tab if that happens.
+
+# Data archive (Windows Task Scheduler, daily 6 PM)
+
+`scripts/collect.py` saves every FRED series in `config.py` to `macro.db`, a private SQLite file. It is needed because
+FRED serves only about three years of the ICE credit spreads and replaces revised numbers. A changed value adds a row;
+nothing is overwritten. Yahoo prices are not archived.
+
+1. In `.env`, set `FRED_API_KEY` and `MACRO_DATA_DIR` (a full path outside this repo; the job refuses one inside it).
+   Avoid synced folders such as OneDrive, which can corrupt an open database. Optionally set `MACRO_BACKUP_DIR` for a
+   weekly copy (the last 8 are kept).
+2. Run `python scripts/collect.py` once. The first run saves each series' full history.
+3. Run `.\scripts\schedule_collect.ps1` to run it daily. It does not wake the PC: a missed run starts once the PC is
+   back on. You must be signed in. `-Remove` deletes the task.
+
+Each run is recorded in the `job_runs` table: `ok`, `partial` (some series failed) or `failed`. The archive is for
+personal use on this machine; ICE's terms do not allow republishing its data, so never commit or share it.

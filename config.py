@@ -166,6 +166,15 @@ FRED_BRIEF = {
 # Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
 BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
 
+
+def fred_series_ids() -> list[str]:
+    """Every FRED series used above, once each: what scripts/collect.py archives."""
+    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_BRIEF)
+    ids = [sid for group in groups for sid in group.values()]
+    return list(dict.fromkeys(
+        [*ids, *FRED_MODEL_INPUTS, FRED_RECESSION, FRED_OIL, FRED_BTC, FRED_CPI, FRED_REAL_YIELD]))
+
+
 # Tickers the brief tracks: price moves only, never holdings. This repo is public, so keep personal tickers out of
 # it: put them in the WATCHLIST secret / .env as "TICKER=Name, TICKER, ..." and they are added to these defaults.
 DEFAULT_WATCHLIST = {"BTC-USD": "Bitcoin", "ETH-USD": "Ethereum"}
