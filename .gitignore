@@ -8,3 +8,5 @@ __pycache__/
 venv/
 *.png
 *.db
+*.db-wal
+*.db-shm

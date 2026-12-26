@@ -1,0 +1,96 @@
+"""
+Daily collector: save every FRED series in config.py to the private archive (data/store.py).
+
+FRED keeps only about three years of the ICE spreads and overwrites revised numbers, so what isn't saved is lost.
+Safe to run twice: only new dates and changed values are added. Needs FRED_API_KEY and MACRO_DATA_DIR (.env);
+MACRO_BACKUP_DIR is optional. The archive is for personal use on this machine: ICE's terms don't allow republishing.
+
+    python scripts/collect.py
+"""
+from __future__ import annotations
+
+import socket
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv()
+
+import config  # noqa: E402
+from data import store  # noqa: E402
+from data.fred_data import fetch_fred_series  # noqa: E402
+
+RETRY_DELAYS = (2, 8)  # seconds
+
+
+def _fetch(series_id: str):
+    """The series exactly as FRED serves it: full history, gaps left as gaps."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            series = fetch_fred_series(series_id)
+            if series.dropna().empty:
+                raise ValueError("FRED returned no data")
+            return series
+        except Exception:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def _reason(error: Exception) -> str:
+    text = f"{type(error).__name__}: {error}"
+    return text.replace(config.FRED_API_KEY, "[key]") if config.FRED_API_KEY else text
+
+
+def collect(conn) -> tuple[int, list[str]]:
+    """(rows added, ["SERIES: reason", ...] for the ones that failed)."""
+    added, failed = 0, []
+    for series_id in config.fred_series_ids():
+        try:
+            added += store.add_observations(conn, series_id, _fetch(series_id), "fred")
+        except Exception as e:  # one bad series doesn't stop the rest
+            failed.append(f"{series_id}: {_reason(e)}")
+    return added, failed
+
+
+def main() -> int:
+    socket.setdefaulttimeout(60)  # fredapi sets none, so a stalled connection would hang the job
+    try:
+        data_dir, backup_dir = store.private_dir("MACRO_DATA_DIR"), store.private_dir("MACRO_BACKUP_DIR")
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if data_dir is None or not config.FRED_API_KEY:
+        print("Set FRED_API_KEY and MACRO_DATA_DIR in .env first.", file=sys.stderr)
+        return 1
+
+    conn = store.connect(data_dir)
+    try:
+        run = store.start_job(conn, "collect")
+        added, failed = collect(conn)
+        total = len(config.fred_series_ids())
+        status = "ok" if not failed else "failed" if len(failed) == total else "partial"
+        message = "; ".join([f"{added} rows added, {total - len(failed)} of {total} series read", *failed])
+        store.finish_job(conn, run, status, message)
+        print(f"{status}: {message}")
+
+        if backup_dir is not None:
+            run = store.start_job(conn, "backup")
+            try:
+                copied = store.backup_if_due(conn, backup_dir)
+                store.finish_job(conn, run, "ok", f"copied to {copied.name}" if copied else "not due")
+            except Exception as e:
+                store.finish_job(conn, run, "failed", _reason(e))
+                print(f"Backup failed: {_reason(e)}", file=sys.stderr)
+                return 1
+        return 0 if not failed else 1
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
