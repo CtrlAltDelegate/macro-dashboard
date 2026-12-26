@@ -48,7 +48,8 @@ FRED_SERIES = {
     "DCOILWTICO": ("B", lambda n: 70 + 8 * np.sin(np.arange(n) / 60)),
     "DFII10": ("B", lambda n: np.full(n, 1.8)),
     "FYFSGDA188S": ("YS", lambda n: np.linspace(-3, -6.2, n)),
-    "FYGFDPUN": ("YS", lambda n: np.linspace(100, 122, n)),
+    "GFDEGDQ188S": ("QS", lambda n: np.linspace(100, 122, n)),               # % of GDP
+    "FYGFDPUN": ("QS", lambda n: np.linspace(1.1e7, 3.2e7, n)),              # millions USD, not a % of GDP
     "B091RC1Q027SBEA": ("QS", lambda n: np.linspace(500, 1100, n)),
     "GDP": ("QS", lambda n: np.linspace(21000, 30000, n)),
     "USREC": ("MS", _recession_flags),  # synthetic recession Mar–Jun 2023

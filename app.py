@@ -1284,10 +1284,10 @@ with tab_fiscal:
         ),
         dict(
             title="Federal Debt-to-GDP",
-            about="The national debt relative to the economy. Rising levels suggest the debt burden is getting harder to manage.",
+            about="The national debt (total public debt) relative to the economy. Rising levels suggest the debt burden is getting harder to manage.",
             fig=build_debt_to_gdp_chart(fiscal_df, show_event_markers=show_event_markers),
             key="fiscal_debt", png_name="fiscal_debt_to_gdp.png",
-            missing="Not enough fiscal data. Check FRED series FYGFDPUN (Debt % GDP).",
+            missing="Not enough fiscal data. Check FRED series GFDEGDQ188S (Debt % GDP).",
         ),
         dict(
             title="Net Interest Burden (% of GDP)",

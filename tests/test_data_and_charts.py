@@ -42,6 +42,13 @@ def test_failed_series_becomes_empty_column(fake_fred, monkeypatch):
     assert isinstance(df.index, pd.DatetimeIndex)
 
 
+def test_fiscal_ratios_are_percentages(fake_fred):
+    """The debt series was once FYGFDPUN, which is in millions of dollars, so the card read 32,446,075.7%."""
+    df = fred_data.fetch_fiscal_data("2020-01-01")
+    for col, low, high in [("DEFICIT_PCT_GDP", 0, 30), ("DEBT_PCT_GDP", 50, 300), ("INTEREST_PCT_GDP", 0, 20)]:
+        assert df[col].dropna().between(low, high).all(), col
+
+
 def test_recession_periods_from_usrec():
     usrec = pd.Series([0, 1, 1, 1, 0, 0, 1, 0], index=pd.date_range("2020-01-01", periods=8, freq="MS"), dtype=float)
     with mock.patch.object(fred_data, "_fetch_single", return_value=usrec):
