@@ -62,6 +62,27 @@ NAMES = {
 }
 
 
+# Every reading the brief expects, so one that failed to load is named instead of silently disappearing
+EXPECTED = (*NAMES, "S&P 500", "Gold")
+
+
+def missing_readings(signals: list[Signal]) -> list[str]:
+    """Signal labels that should be in the brief but could not be loaded."""
+    have = {s.label for s in signals}
+    missing = [label for label in EXPECTED if label not in have]
+    if not any(label.startswith(FED_PATH_LABEL) for label in have):
+        missing.append(FED_PATH_LABEL)
+    return missing
+
+
+def missing_line(labels: list[str]) -> str:
+    if not labels:
+        return ""
+    names = ["Fed funds futures" if x == FED_PATH_LABEL else NAMES.get(x, (x, ""))[0] for x in labels]
+    return ("Could not load: " + "; ".join(names) + ". These are left out of this edition, so do not read their "
+            "absence as no change.")
+
+
 # ---------- edition dates and memory
 
 def previous_brief_day(day: pd.Timestamp) -> pd.Timestamp:
@@ -94,8 +115,18 @@ def load_last_edition(day: pd.Timestamp) -> dict | None:
         return None
 
 
-def save_edition(day: str, signals: list[Signal], keep: int = 6) -> None:
-    """Remember what this edition reported. Macro readings only: the watchlist is private and never stored."""
+def already_sent(day: pd.Timestamp) -> bool:
+    """True if the edition dated `day` is on record as sent."""
+    try:
+        editions = json.loads(state_path().read_text(encoding="utf-8"))["editions"]
+        return any(pd.Timestamp(e["date"]) == day for e in editions)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def save_edition(day: str, signals: list[Signal], missing: list[str] | tuple = (), keep: int = 6) -> None:
+    """Remember what this edition reported. Macro readings only: the watchlist is private and never stored.
+    A reading in `missing` keeps its last reported value, so its next change is measured from what the reader saw."""
     try:
         editions = json.loads(state_path().read_text(encoding="utf-8"))["editions"]
         editions = [e for e in editions if e["date"] != day]
@@ -103,6 +134,9 @@ def save_edition(day: str, signals: list[Signal], keep: int = 6) -> None:
         editions = []
     readings = {s.label: {"as_of": s.series.index[-1].date().isoformat(), "value": float(s.series.iloc[-1])}
                 for s in signals}
+    last = load_last_edition(pd.Timestamp(day))
+    if last:
+        readings |= {label: last["readings"][label] for label in missing if label in last["readings"]}
     editions = sorted(editions + [{"date": day, "readings": readings}], key=lambda e: e["date"])[-keep:]
     state_path().parent.mkdir(parents=True, exist_ok=True)
     state_path().write_text(json.dumps({"editions": editions}, indent=1), encoding="utf-8")

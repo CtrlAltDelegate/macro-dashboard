@@ -99,7 +99,7 @@ def compute_risk_model(
 
     composite = compute_macro_risk_composite(risk_df)
     thermo = compute_risk_thermostat(composite)
-    if display_start:
+    if display_start and not composite.empty:
         start = pd.Timestamp(display_start)
         composite, thermo = composite[composite.index >= start], thermo[thermo.index >= start]
     return composite, thermo

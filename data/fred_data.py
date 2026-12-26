@@ -4,6 +4,7 @@ FRED data fetching. Requires FRED_API_KEY in environment (free key from FRED).
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
@@ -12,6 +13,10 @@ from fredapi import Fred
 import config
 
 log = logging.getLogger(__name__)
+
+# Seconds to wait before each retry of a failed series. Short, because the dashboard waits on it; the emailed brief,
+# which nobody is watching load, sets a more patient one.
+RETRY_DELAYS: tuple[float, ...] = (1,)
 
 
 def _empty() -> pd.Series:
@@ -35,12 +40,15 @@ def fetch_fred_series(series_id: str, **kwargs) -> pd.Series:
 
 
 def _fetch_or_empty(client: Fred, series_id: str, observation_start: str | None) -> pd.Series:
-    """Fetch one series (forward-filled, NaNs dropped). Logs and returns an empty Series on failure."""
-    try:
-        return client.get_series(series_id, observation_start=observation_start).ffill().dropna()
-    except Exception as e:
-        log.warning("FRED series %s failed: %s", series_id, e)
-        return _empty()
+    """Fetch one series (forward-filled, NaNs dropped). Retries, then logs and returns an empty Series."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return client.get_series(series_id, observation_start=observation_start).ffill().dropna()
+        except Exception as e:
+            if delay is None:
+                log.warning("FRED series %s failed: %s", series_id, e)
+                return _empty()
+            time.sleep(delay)
 
 
 def _fetch_frame(ids: dict[str, str], observation_start: str | None) -> pd.DataFrame:

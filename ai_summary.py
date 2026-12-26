@@ -239,7 +239,7 @@ def generate_brief_interpretation(
     Returns None without an API key, {"_error": ...} on failure."""
     prompt = f"""You are a calm macro research assistant writing the opening of a short market brief that comes out three times a week. The reader wants interpretation, not numbers: a full table follows your text, so use a number only where the point needs it. Based ONLY on the data and headlines below. No hype, no dramatic certainty, plain English (10th-grade level); explain any jargon in a few words. Do not make up numbers.
 
-DATA ("moved" = changed since the last edition on {readings.get('since')}, most unusual first; "size_vs_typical" compares the move with that series' normal move; "new_reading_same_value" = a fresh reading that repeated the last value; "no_new_data" = nothing published since the last edition; "watchlist" = prices the reader follows, where "flagged" are the unusual ones):
+DATA ("moved" = changed since the last edition on {readings.get('since')}, most unusual first; "size_vs_typical" compares the move with that series' normal move; "new_reading_same_value" = a fresh reading that repeated the last value; "no_new_data" = nothing published since the last edition; "could_not_load" = missing today because of a download problem, so say nothing about it; "watchlist" = prices the reader follows, where "flagged" are the unusual ones):
 {json.dumps(readings, indent=0)}
 
 RECENT HEADLINES:
