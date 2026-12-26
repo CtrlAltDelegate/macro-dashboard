@@ -11,6 +11,7 @@ SMTP_USER, SMTP_PASSWORD (Gmail App Password), BRIEF_TO; optional WATCHLIST
 
     python send_brief.py             # build and send
     python send_brief.py --dry-run   # build, write exports/brief/<date>.eml + .html, don't send
+    python send_brief.py --scheduled # send the current Mon/Wed/Fri edition unless it already went out
 """
 from __future__ import annotations
 
@@ -31,8 +32,9 @@ load_dotenv()
 import pandas as pd
 
 import config
-from brief_content import (FED_PATH_LABEL, borrowing_line, build_watchlist, edition_date, fallback_lead, is_fund,
-                           load_last_edition, previous_brief_day, rate_outlook, save_edition, split_readings,
+from data import fred_data
+from brief_content import (FED_PATH_LABEL, already_sent, borrowing_line, build_watchlist, edition_date, fallback_lead, is_fund,
+                           load_last_edition, missing_line, missing_readings, previous_brief_day, rate_outlook, save_edition, split_readings,
                            watchlist_quiet_line)
 from models import (SCORE_BASIS, SCORE_YEARS, Signal, collect_signals, compute_risk_model, compute_risk_thermostat,
                     risk_zone, warmup_start, yoy_fetch_start)
@@ -107,7 +109,7 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
 
     if not config.FRED_API_KEY:
         raise RuntimeError("FRED_API_KEY not set")
-    day = day if day is not None else edition_date(scheduled=os.getenv("GITHUB_EVENT_NAME") == "schedule")
+    day = day if day is not None else edition_date()
     obs_start = config.lookback_to_observation_start(lookback)
     year_before = yoy_fetch_start(obs_start)
     val_full = fetch_valuation_data(observation_start=year_before)
@@ -124,6 +126,9 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
     profiles = fetch_profiles(list(names))
     kinds = {t: p.get("type", "") for t, p in profiles.items()}
 
+    if all(df.empty for df in (val_full, risk_full, yield_df, liquidity_full)):
+        raise RuntimeError("no FRED data could be loaded")  # no email beats an empty one; the backup run tries again
+
     start = pd.Timestamp(obs_start) if obs_start else None
     risk_df = risk_full[risk_full.index >= start] if start is not None else risk_full
     val_df = val_full[val_full.index >= start] if start is not None else val_full
@@ -136,6 +141,7 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
         collect_signals(val_df=val_df, risk_full=risk_full, yield_df=yield_df, liquidity_full=liquidity_full,
                         model_inputs=model_inputs, thermo=thermo),
         extra, markets, fed_path)
+    missing = missing_readings(signals)
     readings = split_readings(signals, since, last["readings"] if last else None)
     watch = build_watchlist(prices, names, since, kinds)
     path_now = _last(fed_path[1])
@@ -161,6 +167,7 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
             "moved": readings["moved"], "new_reading_same_value": readings["same"],
             "no_new_data": [{"signal": r["signal"], "last_reading": f"{r['now']}, dated {r['as_of']}"}
                             for r in readings["stale"] + readings["background"]],
+            "could_not_load": missing,
             "rate_outlook": outlook, "watchlist": {k: watch[k] for k in ("flagged", "funds", "also")},
         }, headlines, day.date().isoformat())
         ai_error = ai.get("_error") if ai else None
@@ -176,6 +183,7 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
         "moved": readings["moved"],
         "same": readings["same"],
         "stale": readings["stale"],
+        "missing": missing,
         "watchlist": watch,
         "rates": " ".join(x for x in (outlook, borrowing_line(_last(extra.get("DPRIME")))) if x),
         "headlines": headlines,
@@ -270,6 +278,8 @@ def lead_sections(brief: dict) -> list[tuple[str, str]]:
             out.append(("Note", "The AI interpretation was unavailable, so the lines above are rule-based."))
     if brief["rates"]:
         out.append(("Rates and borrowing", brief["rates"]))
+    if brief.get("missing"):
+        out.append(("Missing data", missing_line(brief["missing"])))
     return out
 
 
@@ -410,6 +420,8 @@ def send(msg: EmailMessage) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dry-run", action="store_true", help="write .eml/.html to exports/brief/ instead of sending")
+    ap.add_argument("--scheduled", action="store_true",
+                    help="send the current Mon/Wed/Fri edition, or do nothing if it already went out")
     ap.add_argument("--no-pdf", action="store_true", help="skip the PDF attachment (faster)")
     ap.add_argument("--to", default=os.getenv("BRIEF_TO", ""), help="recipient (default: BRIEF_TO)")
     ap.add_argument("--lookback", default="5y", choices=config.LOOKBACK_OPTIONS)
@@ -419,8 +431,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run and not (args.to and sender):
         print("Set BRIEF_TO and SMTP_USER (or BRIEF_FROM).", file=sys.stderr)
         return 1
+    day = edition_date(scheduled=args.scheduled)
+    if args.scheduled and not args.dry_run and already_sent(day):
+        print(f"The {day.date()} edition already went out; nothing to do.")
+        return 0
+    fred_data.RETRY_DELAYS = (2, 8)
     try:
-        brief = gather(args.lookback, with_pdf=not args.no_pdf)
+        brief = gather(args.lookback, with_pdf=not args.no_pdf, day=day)
     except Exception as e:
         print(f"Brief failed: {e}", file=sys.stderr)
         return 1
@@ -438,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     send(msg)
     print(f"Sent: {msg['Subject']}")
     try:  # what the next edition compares against
-        save_edition(brief["date"], brief["signals"])
+        save_edition(brief["date"], brief["signals"], brief["missing"])
     except OSError as e:
         print(f"Could not record this edition: {e}", file=sys.stderr)
     return 0

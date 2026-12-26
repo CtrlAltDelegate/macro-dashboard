@@ -78,11 +78,13 @@ Edit the task in Task Scheduler → **Triggers** → change days or time. To use
 
 # Emailed Macro Brief (GitHub Actions, Mon/Wed/Fri)
 
-`.github/workflows/brief.yml` runs `send_brief.py` at 5 AM Eastern (year round, DST handled) every Mon/Wed/Fri,
-in the cloud, so your PC doesn't need to be on. The email body holds the whole brief as text: interpretation
+`.github/workflows/brief.yml` runs `send_brief.py` in the cloud every Mon/Wed/Fri. GitHub's own schedule runs hours
+late, so for 5 AM Eastern something else has to start it (step 4 below); GitHub's schedule is the backup. An edition is
+sent only once, whichever starts first. The email body holds the whole brief as text: interpretation
 first, then the watchlist, what moved since the previous edition, and headlines. The PDF with charts is attached.
 Each edition records what it reported (in the GitHub Actions cache), so the next one shows only what is new; if that
-record is missing, typical release delays are used instead.
+record is missing, typical release delays are used instead. Readings that could not be downloaded are named under
+"Missing data"; if FRED is down entirely, no email goes out and the run fails.
 Subject: `[Macro Brief] YYYY-MM-DD - Macro Risk NN/100 (Zone)`.
 
 ## One-time setup
@@ -99,9 +101,15 @@ Subject: `[Macro Brief] YYYY-MM-DD - Macro Risk NN/100 (Zone)`.
      holdings here. As a secret it stays out of this public repo, and dry runs leave it out of their public output.
 3. **Test**: Actions tab → macro-brief → Run workflow. Tick "dry run" to build without sending and download
    the `.eml` from the run's artifacts, or leave it unticked to send a real email now.
+4. **Start it on time**: with the [GitHub CLI](https://cli.github.com/) installed and signed in (`gh auth login`), run
+   `.\scripts\schedule_brief.ps1`. It adds a Windows task that starts the brief at 5 AM Eastern. The PC may be asleep
+   (if Windows allows wake timers) but not shut down, and you must be signed in to Windows. If the PC is off, the backup
+   sends the brief later that day. `-Remove` deletes the task. Any other scheduler works too: have it run
+   `gh workflow run brief.yml --ref main -f scheduled=true`, or the equivalent GitHub API call.
 
 Locally: `python send_brief.py --dry-run` writes `exports/brief/<date>.eml` and `.html` (needs the same
 variables in `.env`; SMTP ones only when actually sending).
 
-To change the time or days, edit both `cron` lines in `brief.yml` (UTC; one for EDT, one for EST) and the matching strings in its gate step. Note: GitHub disables scheduled
+To change the time, edit `schedule_brief.ps1` and run it again. To change the days, also edit the `cron` line in `brief.yml`
+and `BRIEF_DAYS` in `brief_content.py`. Note: GitHub disables scheduled
 workflows in repos with no activity for 60 days; re-enable from the Actions tab if that happens.

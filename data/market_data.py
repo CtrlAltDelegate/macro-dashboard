@@ -15,6 +15,8 @@ import config
 
 log = logging.getLogger(__name__)
 
+RETRY_DELAY = 3  # seconds before asking Yahoo again for tickers that came back empty
+
 
 def _download(tickers: list[str], start: str | None) -> pd.DataFrame:
     """Daily, adjusted Yahoo download from `start` (YYYY-MM-DD; None = full history).
@@ -101,17 +103,23 @@ def _quiet(private: bool):
 
 def fetch_closes(tickers: list[str], start: str | None = None, *, private: bool = False) -> dict[str, pd.Series]:
     """{ticker: closes on the days it actually traded} for the tickers that came back. One failing ticker doesn't
-    affect the others. private=True keeps names out of the logs."""
+    affect the others, and is tried twice. private=True keeps names out of the logs."""
+    out: dict[str, pd.Series] = {}
     with _quiet(private):
-        data = _download(tickers, start)
-        out = {}
-        for t in tickers:
-            one = _extract_closes(data, [t], fill=False)
-            if t in one.columns and not one[t].dropna().empty:
-                s = one[t].dropna()
-                s.index = pd.DatetimeIndex(s.index).tz_localize(None).normalize()
-                out[t] = s
-        return out
+        for attempt in range(2):
+            wanted = [t for t in tickers if t not in out]
+            if not wanted:
+                break
+            if attempt:
+                time.sleep(RETRY_DELAY)
+            data = _download(wanted, start)
+            for t in wanted:
+                one = _extract_closes(data, [t], fill=False)
+                if t in one.columns and not one[t].dropna().empty:
+                    s = one[t].dropna()
+                    s.index = pd.DatetimeIndex(s.index).tz_localize(None).normalize()
+                    out[t] = s
+    return out
 
 
 def fetch_profiles(tickers: list[str]) -> dict[str, dict[str, str]]:

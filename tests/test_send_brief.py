@@ -108,6 +108,8 @@ def offline(fake_fred, no_ai, monkeypatch, tmp_path):
     monkeypatch.setattr(data, "fetch_profiles", lambda tickers: {})
     monkeypatch.setattr(data, "fetch_fed_path", lambda day, months_ahead=12: ("Dec 2027", closes(["ZQ"])["ZQ"] / 25))
     monkeypatch.setattr(news, "fetch_recent_macro_news", lambda **k: [])
+    monkeypatch.setattr(send_brief.fred_data, "RETRY_DELAYS", ())   # main() changes it; this restores it
+    monkeypatch.setattr(send_brief.fred_data.time, "sleep", lambda s: None)
     monkeypatch.setattr(config, "CACHE_DIR", tmp_path / "cache")
     monkeypatch.setattr(config, "EXPORTS_DIR", tmp_path / "exports")
     monkeypatch.delenv("WATCHLIST", raising=False)
@@ -338,3 +340,76 @@ def test_dry_run_output_has_no_real_addresses(offline, monkeypatch):
     monkeypatch.setattr(send_brief, "send", sent.append)
     assert send_brief.main(["--no-pdf"]) == 0                 # a real send still uses the real addresses
     assert sent[0]["From"] == "real.sender@gmail.com" and sent[0]["To"] == "real.inbox@gmail.com"
+
+
+def test_unloaded_readings_are_named(offline, monkeypatch):
+    import data.fred_data as fred_data
+    import fakes
+    monkeypatch.setattr(fred_data, "RETRY_DELAYS", ())
+    assert send_brief.gather("5y", with_pdf=False)["missing"] == []
+    for series in ("DGS10", "ICSA"):
+        monkeypatch.delitem(fakes.FRED_SERIES, series)
+    seen = {}
+    monkeypatch.setattr(ai_summary, "generate_brief_interpretation", lambda r, *a, **k: seen.update(r))
+    brief = send_brief.gather("5y", with_pdf=False)
+    line = "Could not load: 10Y Treasury yield; Initial jobless claims."
+    assert line in send_brief.render_text(brief) and line in send_brief.render_html(brief)
+    assert seen["could_not_load"] == ["10Y Treasury", "Jobless Claims"]
+
+
+def test_total_fred_outage_sends_nothing(offline, monkeypatch, capsys):
+    import data.fred_data as fred_data
+    import fakes
+    monkeypatch.setattr(fred_data.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fred_data, "RETRY_DELAYS", ())
+    monkeypatch.setattr(fakes, "FRED_SERIES", {})
+    monkeypatch.setenv("SMTP_USER", "a@example.com")
+    monkeypatch.setattr(send_brief, "send", lambda msg: pytest.fail("sent an empty brief"))
+    assert send_brief.main(["--no-pdf", "--to", "b@example.com"]) == 1
+    assert "no FRED data" in capsys.readouterr().err and not brief_content.state_path().exists()
+
+
+def test_missing_reading_keeps_its_last_reported_value(offline):
+    sig = lambda label, v: brief_content.Signal(label, pd.Series([v], index=[pd.Timestamp("2026-12-22")]), "%", True)
+    brief_content.save_edition("2026-12-23", [sig("VIX", 15.0), sig("HY OAS", 3.0)])
+    brief_content.save_edition("2026-12-25", [sig("VIX", 16.0)], ["HY OAS"])
+    readings = brief_content.load_last_edition(pd.Timestamp("2026-12-28"))["readings"]
+    assert readings["HY OAS"]["value"] == 3.0 and readings["VIX"]["value"] == 16.0
+
+
+def test_scheduled_edition_is_sent_once(offline, monkeypatch, capsys):
+    import data.fred_data as fred_data
+    monkeypatch.setattr(fred_data, "RETRY_DELAYS", ())
+    monkeypatch.setenv("SMTP_USER", "a@example.com")
+    sent = []
+    monkeypatch.setattr(send_brief, "send", sent.append)
+    args = ["--no-pdf", "--to", "b@example.com"]
+    assert send_brief.main(args + ["--scheduled"]) == 0 and len(sent) == 1
+    assert send_brief.main(args + ["--scheduled"]) == 0 and len(sent) == 1
+    assert "already went out" in capsys.readouterr().out
+    assert send_brief.main(args) == 0 and len(sent) == 2     # run by hand: always sends
+
+
+def test_failed_downloads_are_retried(monkeypatch):
+    from data import fred_data, market_data
+    waits, calls = [], []
+    monkeypatch.setattr(fred_data.time, "sleep", waits.append)
+    monkeypatch.setattr(fred_data, "RETRY_DELAYS", (2, 8))
+
+    class Flaky:
+        def get_series(self, series_id, observation_start=None):
+            calls.append(series_id)
+            if len(calls) < 3:
+                raise ValueError("Internal Server Error")
+            return pd.Series([1.0], index=[pd.Timestamp("2026-12-24")])
+
+    assert len(fred_data._fetch_or_empty(Flaky(), "DGS10", None)) == 1 and waits == [2, 8]
+    asked = []
+
+    def download(tickers, start):
+        asked.append(list(tickers))
+        got = tickers[:1]
+        return pd.concat({t: pd.DataFrame({"Close": [5.0]}, index=[pd.Timestamp("2026-12-24")]) for t in got}, axis=1)
+
+    monkeypatch.setattr(market_data, "_download", download)
+    assert set(market_data.fetch_closes(["A", "B"])) == {"A", "B"} and asked == [["A", "B"], ["B"]]
