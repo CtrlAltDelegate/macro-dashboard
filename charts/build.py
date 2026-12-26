@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+import config
+
 from .theme import apply_theme, AXIS_LIGHT
 from models import (
     compute_valuation_pressure_index,
@@ -87,11 +89,9 @@ def _score_credit_hy(oas: float | None) -> float:
     """Map HY OAS % to risk 0–100."""
     if oas is None:
         return 50.0
-    if oas <= 3:
-        return 15.0 + oas * 3.33
-    if oas <= 7:
-        return 25.0 + (oas - 3) * 13.75  # 3->25, 7->80
-    return min(100.0, 80.0 + (oas - 7) * 7.5)
+    spreads, risks = zip(*config.HY_RADAR_POINTS)
+    beyond = max(0.0, oas - spreads[-1]) * config.HY_RADAR_SLOPE_ABOVE
+    return min(100.0, float(np.interp(oas, spreads, risks)) + beyond)
 
 
 def _score_nfci(nfci: float | None) -> float:
@@ -567,7 +567,7 @@ def build_credit_spreads_chart(
                 name="IG OAS %", line=dict(color="#58a6ff", width=1.5),
                 hovertemplate="Date: %{x|%Y-%m-%d}<br>IG spread: %{y:.2f}%<extra></extra>",
             ))
-    for y, label in [(3, "Calm"), (5, "Stress rising"), (7, "High stress")]:  # HY reference levels
+    for y in (config.HY_OAS_MODERATE, config.HY_OAS_HIGH):
         fig.add_hline(y=y, line_dash="dash", line_color="rgba(139, 148, 158, 0.7)", line_width=1)
     _add_event_markers(fig, show_event_markers)
     kinds = "High Yield & Investment Grade" if ig_series is not None else "High Yield"
@@ -622,7 +622,7 @@ def build_interest_burden_chart(
     fiscal_df: pd.DataFrame,
     show_event_markers: bool = False,
 ) -> go.Figure | None:
-    """Net Interest as % of GDP (debt service burden). Rising = less fiscal flexibility."""
+    """Federal interest payments as % of GDP (debt service burden). Rising = less fiscal flexibility."""
     if fiscal_df.empty or "INTEREST_PCT_GDP" not in fiscal_df.columns:
         return None
     s = fiscal_df["INTEREST_PCT_GDP"].dropna()
@@ -631,11 +631,11 @@ def build_interest_burden_chart(
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=s.index, y=s.values, mode="lines",
-        name="Net interest % GDP", line=dict(color="#d29922", width=2),
+        name="Interest % GDP", line=dict(color="#d29922", width=2),
         hovertemplate="Date: %{x|%Y-%m-%d}<br>Interest burden: %{y:.2f}% of GDP<extra></extra>",
     ))
     _add_event_markers(fig, show_event_markers)
-    apply_theme(fig, "3. Net Interest Expense Burden", height=380)
+    apply_theme(fig, "3. Interest Burden (% of GDP)", height=380)
     return fig
 
 

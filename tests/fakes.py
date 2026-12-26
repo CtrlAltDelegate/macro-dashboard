@@ -50,7 +50,7 @@ FRED_SERIES = {
     "FYFSGDA188S": ("YS", lambda n: np.linspace(-3, -6.2, n)),
     "FYGFGDQ188S": ("QS", lambda n: np.linspace(70, 98, n)),                 # % of GDP
     "FYGFDPUN": ("QS", lambda n: np.linspace(1.1e7, 3.2e7, n)),              # millions USD, not a % of GDP
-    "B091RC1Q027SBEA": ("QS", lambda n: np.linspace(500, 1100, n)),
+    "A091RC1Q027SBEA": ("QS", lambda n: np.linspace(500, 1100, n)),
     "GDP": ("QS", lambda n: np.linspace(21000, 30000, n)),
     "USREC": ("MS", _recession_flags),  # synthetic recession Mar–Jun 2023
 }

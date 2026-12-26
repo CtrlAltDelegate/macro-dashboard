@@ -131,9 +131,9 @@ def fetch_recession_periods(observation_start: str | None = None) -> list[tuple[
 
 
 def fetch_fiscal_data(observation_start: str | None = None) -> pd.DataFrame:
-    """Fetch fiscal series for Fiscal tab: Deficit % GDP, Debt % GDP, Net Interest, GDP.
+    """Fetch fiscal series for Fiscal tab: Deficit % GDP, Debt % GDP, Interest payments, GDP.
     Returns DataFrame with columns: DEFICIT_PCT_GDP (positive = deficit), DEBT_PCT_GDP,
-    NET_INTEREST, GDP, INTEREST_PCT_GDP (computed).
+    INTEREST, GDP, INTEREST_PCT_GDP (computed).
     """
     if not config.FRED_API_KEY:
         return pd.DataFrame()
@@ -143,8 +143,8 @@ def fetch_fiscal_data(observation_start: str | None = None) -> pd.DataFrame:
     # Deficit as positive % of GDP (FRED series: surplus positive, deficit negative)
     df["DEFICIT_PCT_GDP"] = -df["DEFICIT_PCT_GDP"]
     # Interest as % of GDP (quarterly)
-    if df["NET_INTEREST"].notna().sum() >= 2 and df["GDP"].notna().sum() >= 2:
-        df["INTEREST_PCT_GDP"] = (df["NET_INTEREST"] / df["GDP"]) * 100
+    if df["INTEREST"].notna().sum() >= 2 and df["GDP"].notna().sum() >= 2:
+        df["INTEREST_PCT_GDP"] = (df["INTEREST"] / df["GDP"]) * 100
     return df
 
 

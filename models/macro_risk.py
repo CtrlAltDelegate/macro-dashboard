@@ -13,6 +13,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+import config
+
 from .thermostat import SCORE_YEARS
 from .timeseries import change_over
 
@@ -110,6 +112,13 @@ def warmup_start(display_start: str | None) -> str | None:
     if not display_start:
         return None
     return (pd.Timestamp(display_start) - WARMUP).date().isoformat()
+
+
+def credit_stress(hy_oas: float) -> str:
+    """Low / Moderate / High for a high-yield spread in percent."""
+    if hy_oas < config.HY_OAS_MODERATE:
+        return "Low"
+    return "Moderate" if hy_oas < config.HY_OAS_HIGH else "High"
 
 
 def compute_macro_risk_roc(
