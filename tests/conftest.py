@@ -28,6 +28,13 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
 
 
+@pytest.fixture(autouse=True)
+def no_private_archive(monkeypatch):
+    """Never touch the real archive or its backups. Set to empty, not unset, so .env can't fill them in."""
+    monkeypatch.setenv("MACRO_DATA_DIR", "")
+    monkeypatch.setenv("MACRO_BACKUP_DIR", "")
+
+
 @pytest.fixture
 def fake_fred(monkeypatch):
     """Route every FRED call to synthetic data (no network, no key needed)."""

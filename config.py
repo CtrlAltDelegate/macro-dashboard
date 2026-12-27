@@ -171,6 +171,16 @@ FRED_BRIEF = {
     "DFF": "DFF",                # Effective Fed funds rate
     "DCOILWTICO": "DCOILWTICO",  # WTI spot (fallback when Yahoo futures are unavailable)
 }
+# The Fed's target range (Scenarios tab)
+FRED_POLICY = {"TARGET_LOWER": "DFEDTARL", "TARGET_UPPER": "DFEDTARU"}
+# Fed odds: when a quote is too old, wide or noisy to use, and how far apart the sources may be
+FUTURES_MAX_AGE = timedelta(days=5)  # covers a long weekend
+FUTURES_PRICE_LIMITS = (75.0, 101.0)
+FUTURES_MAX_ERROR = 4.0              # drop a decision if solving for it multiplies price errors by more than this
+KALSHI_MAX_AGE = timedelta(hours=24)
+KALSHI_MAX_SPREAD = 0.10
+FED_ODDS_MAX_GAP = 0.10
+
 # Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
 BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
 
@@ -184,6 +194,8 @@ SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
     "CPILFESL": ("index, 1982-84 = 100", 10, 1_500),
     "FEDFUNDS": (_PCT, -2, 30),
     "DFF": (_PCT, -2, 30),
+    "DFEDTARL": (_PCT, -2, 30),
+    "DFEDTARU": (_PCT, -2, 30),
     "M2SL": ("billions of dollars", 100, 100_000),
     "GDPC1": ("billions of 2017 dollars", 1_000, 100_000),
     "GDP": ("billions of dollars", 100, 150_000),
@@ -220,7 +232,7 @@ SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
 
 def fred_series_ids() -> list[str]:
     """Every FRED series used above, once each: what scripts/collect.py archives."""
-    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_BRIEF)
+    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_POLICY, FRED_BRIEF)
     ids = [sid for group in groups for sid in group.values()]
     return list(dict.fromkeys(
         [*ids, *FRED_MODEL_INPUTS, FRED_RECESSION, FRED_OIL, FRED_BTC, FRED_CPI, FRED_REAL_YIELD]))

@@ -8,6 +8,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -50,6 +51,7 @@ from charts.build import (
     build_btc_cycle_multiple_chart,
     build_equity_drawdown_chart,
 )
+from charts.fed import build_fed_history_chart, build_fed_odds_chart
 from data import (
     fetch_valuation_data,
     fetch_macro_risk_data,
@@ -64,7 +66,10 @@ from data import (
     fetch_model_input_series,
     fetch_recession_periods,
     fetch_index_history,
+    fed_futures_month,
 )
+from data import store
+from data.fomc import scheduled_decisions
 from models import (
     compute_risk_model,
     compute_net_liquidity,
@@ -82,6 +87,8 @@ from models import (
 )
 from models.btc_metrics import compute_btc_snapshot
 from models.btc_cycle_regression import compute_cycle_snapshot, cycle_history_table
+from models.fed_odds import OUTCOMES
+from models.fed_view import FUTURES, KALSHI, FedOdds, build_fed_view, odds_history, odds_table
 from models.equity_cycle_reference import detect_bear_markets, current_drawdown_snapshot
 
 try:
@@ -470,6 +477,24 @@ if _unit_problems:
                    "(a possible unit or data error): " + "; ".join(_unit_problems) + "."))
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def load_fed_view(folder: str) -> FedOdds | None:
+    """Fed odds from the private archive, or None if it doesn't exist yet. Reads only; the collector does the fetching."""
+    conn = store.connect_read_only(Path(folder))
+    if conn is None:
+        return None
+    try:
+        now = pd.Timestamp.now(tz="UTC")
+        tickers = [t for t, in conn.execute("SELECT DISTINCT series_id FROM observations WHERE source = 'yahoo'")
+                   if t.startswith("ZQ")]
+        closes = pd.DataFrame({fed_futures_month(t): store.read_series(conn, t) for t in tickers}).sort_index()
+        captures = store.read_daily_quotes(conn, "kalshi", (now - pd.Timedelta(days=90)).isoformat())
+        return build_fed_view(closes, store.read_series(conn, "DFF"), store.read_series(conn, "DFEDTARU"), captures,
+                              scheduled_decisions(), now)
+    finally:
+        conn.close()
+
+
 @st.cache_data(ttl=86400)
 def load_equity_cycle_history():
     """Long-history (period='max') daily close for S&P 500 / NASDAQ, for bear-market
@@ -837,8 +862,9 @@ def _build_pdf_summary(ai_summary=None, macro_drivers=None) -> dict:
         "changes": changes_for_prompt(signal_moves, limit=12),
     }
 
-# ----- Tabs: Macro (Core) | Markets | Regimes & Bands | Fiscal -----
-tab_macro, tab_markets, tab_regimes, tab_fiscal = st.tabs(["Macro (Core)", "Markets", "Regimes & Bands", "Fiscal"])
+# ----- Tabs: Macro (Core) | Markets | Regimes & Bands | Fiscal | Scenarios -----
+tab_macro, tab_markets, tab_regimes, tab_fiscal, tab_scenarios = st.tabs(
+    ["Macro (Core)", "Markets", "Regimes & Bands", "Fiscal", "Scenarios"])
 
 def _col(df: pd.DataFrame, col: str) -> pd.Series | None:
     """A column's observations (frames aren't forward-filled), or None if missing."""
@@ -1297,6 +1323,76 @@ with tab_fiscal:
             missing="Not enough fiscal data. Check FRED series A091RC1Q027SBEA (interest payments) and GDP.",
         ),
     ])
+
+def _fed_odds_section(view: FedOdds) -> None:
+    ages = []
+    if view.futures_date is not None:
+        ages.append(f"Futures prices: close of {view.futures_date:%b} {view.futures_date.day}")
+    if view.kalshi_time is not None:
+        hours = (pd.Timestamp.now(tz="UTC") - view.kalshi_time).total_seconds() / 3600
+        ages.append(f"Kalshi quotes: {hours:.0f} hours old" if hours < 48 else f"Kalshi quotes: {hours / 24:.0f} days old")
+    if ages:
+        st.caption(" · ".join(ages))
+    for note in view.notes:
+        st.info(_md(note))
+    if not view.odds:
+        return
+    apart = [f"{d:%b} {d.day}" for d in view.odds if view.disagree(d)]
+    if apart:
+        st.warning(f"Sources disagree: futures and Kalshi differ by more than {100 * config.FED_ODDS_MAX_GAP:.0f} points on at "
+                   f"least one outcome for {', '.join(apart)}.")
+
+    decisions = list(view.odds)
+    left, right = st.columns(2, gap="large")
+    decision = left.selectbox("Decision", decisions, format_func=lambda d: f"{d:%b} {d.day}, {d.year}", key="fed_decision")
+    first = next(iter(view.odds[decision].values()))
+    outcome = right.selectbox("Outcome", OUTCOMES, index=OUTCOMES.index(max(OUTCOMES, key=first.get)),
+                              format_func=str.capitalize, key=f"fed_outcome_{decision:%Y%m%d}")
+    title = f"Odds of {outcome}, {decision:%b} {decision.day}"
+    history = {s: odds_history(view, s, decision, outcome) for s in (FUTURES, KALSHI)}
+    latest = [f"{source} {100 * h.iloc[-1]:.0f}% on {h.index[-1]:%b} {h.index[-1].day}" for source, h in history.items() if len(h)]
+    _chart_grid([
+        dict(
+            title="Odds of Each Fed Decision",
+            about="**Futures:** each monthly Fed funds contract settles on that month's average rate, so all the months are "
+                  "solved together for the rate after each decision. The expected move is then split between the two nearest "
+                  "quarter-point steps. This assumes investors ask for no extra return for risk, and that only those two outcomes are possible, "
+                  "so small chances of other moves show as zero.\n\n"
+                  "**Kalshi:** the middle of each market's bid and ask, scaled so the five outcomes add up to 100%.",
+            fig=build_fed_odds_chart(view.odds), key="fed_odds", png_name="fed_odds.png",
+            missing="No usable futures or Kalshi odds.", footer="Bars run from cuts (blue) through hold (gray) to hikes (red).",
+        ),
+        dict(
+            title=title,
+            about="How this outcome's odds have moved over the last 90 days. Kalshi starts on the first day quotes were saved. "
+                  "Days with no usable quote are left out.",
+            fig=build_fed_history_chart(history, title), footer="Latest: " + ", ".join(latest) if latest else "",
+            key="fed_history", png_name="fed_odds_history.png", missing="No history for this outcome yet.",
+        ),
+    ])
+    with st.expander("All odds"):
+        percent = {o: st.column_config.NumberColumn(o.capitalize(), format="%.0f%%") for o in OUTCOMES}
+        st.dataframe(odds_table(view), hide_index=True, width="stretch", column_config={
+            **percent, "Hold, 1-week change": st.column_config.NumberColumn(format="%+.0f pts"),
+            "Raw sum": st.column_config.NumberColumn(format="%.2f")})
+        st.caption("Raw sum is the total of Kalshi's midpoints before scaling to 100%. \"Kalshi rate levels\" is a cross-check "
+                   "for the next decision, from Kalshi's separate markets on how high the rate will be.")
+
+
+with tab_scenarios:
+    st.header("Fed Odds", anchor=False)
+    try:
+        _folder = store.private_dir("MACRO_DATA_DIR")
+        _fed_view = load_fed_view(str(_folder)) if _folder else None
+    except Exception as e:
+        log.warning("Fed odds failed: %s", e)
+        st.warning("The saved market quotes could not be read. See server logs.")
+    else:
+        if _fed_view is not None:
+            _fed_odds_section(_fed_view)
+        else:
+            st.info("This tab reads market quotes saved on your own computer. To set it up, set MACRO_DATA_DIR in .env to a "
+                    "private folder outside this repo, then run: python scripts/collect.py (see SCHEDULE.md).")
 
 # ----- PDF brief: summary page + key charts, built on demand -----
 PDF_CHART_KEYS = ["net_liquidity", "macro_risk", "yield", "thermo"]

@@ -6,7 +6,7 @@ Private, local-first analytical dashboard for macro/market regime indicators. Pr
 
 ## Features
 
-Four tabs, plus a readout strip, optional AI interpretation, Macro Drivers headlines and a PDF brief (summary, What changed table and four key charts; built when you click **Prepare PDF brief**).
+Five tabs, plus a readout strip, optional AI interpretation, Macro Drivers headlines and a PDF brief (summary, What changed table and four key charts; built when you click **Prepare PDF brief**).
 
 - **What changed** — under the readout, each headline signal (risk level, net liquidity, curve spreads, credit spreads, VIX, CPI, Sahm rule, S&P 500, BTC, oil…) compared with the last Tue/Fri issue, 1 week or 1 month ago. Moves are ranked by how unusual they are for that series (vs. its typical move over the same span), colored by whether they add or reduce risk; the full table is in an expander. Computed from the data itself, so nothing needs to be stored between runs.
 

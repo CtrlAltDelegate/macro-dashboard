@@ -9,7 +9,7 @@ import pytest
 import config
 import data.fred_data as fred_data
 from data import store
-from fakes import FRED_SERIES, FakeFred
+from fakes import FRED_SERIES, FakeFred, fed_futures, kalshi_markets
 from scripts import collect
 
 
@@ -30,6 +30,8 @@ def job(fake_fred, monkeypatch, tmp_path):
     monkeypatch.setenv("MACRO_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("MACRO_BACKUP_DIR", str(tmp_path / "backup"))
     monkeypatch.setattr(collect, "RETRY_DELAYS", ())
+    monkeypatch.setattr(collect, "fetch_fed_futures", lambda today: fed_futures(today))
+    monkeypatch.setattr(collect.kalshi, "fetch_markets", kalshi_markets)
     monkeypatch.setitem(FRED_SERIES, "CBBTCUSD", ("D", lambda n: np.linspace(300, 90000, n)))
     return tmp_path
 
@@ -112,12 +114,12 @@ def test_every_fred_series_in_config_is_collected():
 def test_second_run_adds_nothing(job):
     assert collect.main() == 0
     count = rows(job, "SELECT COUNT(*) FROM observations")
-    assert {s for s, in rows(job, "SELECT DISTINCT series_id FROM observations")} == set(config.fred_series_ids())
+    assert {s for s, in rows(job, "SELECT DISTINCT series_id FROM observations WHERE source = 'fred'")} == set(config.fred_series_ids())
     assert collect.main() == 0
     assert rows(job, "SELECT COUNT(*) FROM observations") == count
     runs = rows(job, "SELECT job, status, message FROM job_runs ORDER BY rowid")
-    assert [r[:2] for r in runs] == [("collect", "ok"), ("backup", "ok")] * 2
-    assert runs[2][2].startswith("0 rows added") and runs[3][2] == "not due"
+    assert [r[:2] for r in runs] == [("collect", "ok"), ("futures", "ok"), ("kalshi", "ok"), ("backup", "ok")] * 2
+    assert runs[4][2].startswith("0 rows added") and runs[5][2] == "0 rows added" and runs[7][2] == "not due"
     assert len(list((job / "backup").iterdir())) == 1
 
 
@@ -133,7 +135,35 @@ def test_one_failed_series_does_not_stop_the_rest_or_leak_the_key(job, monkeypat
     assert collect.main() == 1
     (status, message), = rows(job, "SELECT status, message FROM job_runs WHERE job = 'collect'")
     assert status == "partial" and "UNRATE" in message and "s3cret" not in message
-    assert len(rows(job, "SELECT DISTINCT series_id FROM observations")) == len(config.fred_series_ids()) - 1
+    assert len(rows(job, "SELECT DISTINCT series_id FROM observations WHERE source = 'fred'")) == len(config.fred_series_ids()) - 1
+
+
+def test_each_quote_source_survives_the_other_failing(job, monkeypatch):
+    def down(*args):
+        raise OSError("down")
+
+    monkeypatch.setattr(collect, "fetch_fed_futures", down)
+    assert collect.main() == 1
+    assert rows(job, "SELECT COUNT(*) FROM market_quotes") == [(80,)]
+    monkeypatch.setattr(collect, "fetch_fed_futures", lambda today: fed_futures(today))
+    monkeypatch.setattr(collect.kalshi, "fetch_markets", down)
+    assert collect.main() == 1
+    assert rows(job, "SELECT COUNT(*) FROM market_quotes") == [(80,)]
+    assert len(rows(job, "SELECT DISTINCT series_id FROM observations WHERE source = 'yahoo'")) == 13
+    assert [s for s, in rows(job, "SELECT status FROM job_runs WHERE job IN ('futures', 'kalshi') ORDER BY rowid")] == [
+        "failed", "ok", "ok", "partial"]
+
+
+def test_unreadable_rule_or_price_is_reported_not_saved(job, monkeypatch):
+    odd = kalshi_markets("KXFEDDECISION")[0] | {"ticker": "ODD", "rules_primary": "If the Fed does something else"}
+    monkeypatch.setattr(collect.kalshi, "fetch_markets", lambda s: [*kalshi_markets(s), odd] if s == "KXFEDDECISION" else kalshi_markets(s))
+    prices = fed_futures(pd.Timestamp.today().normalize())
+    prices[next(iter(prices))] *= 100
+    monkeypatch.setattr(collect, "fetch_fed_futures", lambda today: prices)
+    assert collect.main() == 1
+    assert rows(job, "SELECT COUNT(*) FROM market_quotes") == [(80,)]
+    messages = " ".join(m for m, in rows(job, "SELECT message FROM job_runs WHERE status = 'partial'"))
+    assert "ODD" in messages and "outside 75 to 101" in messages
 
 
 def test_collector_refuses_a_folder_in_the_repo(job, monkeypatch):

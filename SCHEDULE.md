@@ -118,7 +118,11 @@ workflows in repos with no activity for 60 days; re-enable from the Actions tab 
 
 `scripts/collect.py` saves every FRED series in `config.py` to `macro.db`, a private SQLite file. It is needed because
 FRED serves only about three years of the ICE credit spreads and replaces revised numbers. A changed value adds a row;
-nothing is overwritten. Yahoo prices are not archived.
+nothing is overwritten.
+
+It also saves the market prices behind the Scenarios tab: 13 monthly Fed funds futures contracts from Yahoo, and every open
+Fed market on Kalshi (public prices, no account). Kalshi quotes can't be downloaded later, so a missed day stays missing. No
+other Yahoo prices are archived.
 
 1. In `.env`, set `FRED_API_KEY` and `MACRO_DATA_DIR` (a full path outside this repo; the job refuses one inside it).
    Avoid synced folders such as OneDrive, which can corrupt an open database. Optionally set `MACRO_BACKUP_DIR` for a
@@ -127,5 +131,8 @@ nothing is overwritten. Yahoo prices are not archived.
 3. Run `.\scripts\schedule_collect.ps1` to run it daily. It does not wake the PC: a missed run starts once the PC is
    back on. You must be signed in. `-Remove` deletes the task.
 
-Each run is recorded in the `job_runs` table: `ok`, `partial` (some series failed) or `failed`. The archive is for
+**Once a year,** when the Fed publishes the next year's dates, add them to `data/fomc_calendar.csv` from
+[its calendar](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm). A test fails when fewer than two dates are left.
+
+FRED series, futures, Kalshi and backups are each recorded in the `job_runs` table: `ok`, `partial` (some series failed) or `failed`. The archive is for
 personal use on this machine; ICE's terms do not allow republishing its data, so never commit or share it.

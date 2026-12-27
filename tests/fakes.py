@@ -31,6 +31,8 @@ FRED_SERIES = {
     "BAA10Y": ("B", lambda n: 2.0 + 0.6 * np.cos(np.arange(n) / 120)),
     "DPRIME": ("B", lambda n: np.full(n, 7.25)),
     "DFF": ("D", lambda n: np.full(n, 4.14)),
+    "DFEDTARL": ("D", lambda n: np.full(n, 4.0)),
+    "DFEDTARU": ("D", lambda n: np.full(n, 4.25)),
     "BAMLC0A0CM": ("B", lambda n: 1.1 + 0.2 * np.cos(np.arange(n) / 120)),
     "DGS10": ("B", lambda n: np.full(n, 4.1)),
     "DGS3MO": ("B", lambda n: np.linspace(5.4, 3.9, n)),
@@ -107,3 +109,33 @@ def ladder_ratios(start: str | None = None) -> pd.DataFrame:
         "GLD/TLT": 1.5 + 0.2 * np.sin(np.arange(n) / 90),
     }, index=idx)
     return df[df.index >= pd.Timestamp(start)] if start else df
+
+
+def fed_futures(today: pd.Timestamp) -> dict[str, pd.Series]:
+    """13 monthly Fed funds contracts, all priced at 4.14%."""
+    from data.market_data import _fed_futures_ticker
+    days = pd.bdate_range(today - pd.Timedelta(days=60), today)
+    months = [(today.to_period("M") + i).to_timestamp() for i in range(13)]
+    return {_fed_futures_ticker(m): pd.Series(95.86, index=days) for m in months}
+
+
+KALSHI_PRICES = {  # outcome code: (rule wording, yes bid, best no bid)
+    "H26": ("Hike of more than 25", 0.01, 0.98), "H25": ("Hike of 25", 0.10, 0.88), "H0": ("Hike of 0", 0.80, 0.18),
+    "C26": ("Cut of more than 25", 0.00, 0.99), "C25": ("Cut of 25", 0.05, 0.93),
+}
+
+
+def kalshi_markets(series: str, upper: float = 4.25) -> list[dict]:
+    """Open markets for every upcoming decision in the calendar's 2027, worded like the real ones."""
+    from data.fomc import scheduled_decisions
+    decisions = [d for d in scheduled_decisions() if d.year == 2027]
+    base = {"status": "active", "last_price_dollars": "0.5000", "volume_fp": "100.00"}
+    if series == "KXFEDDECISION":
+        return [{**base, "ticker": f"KXFEDDECISION-{d:%y%b}-{code}".upper(), "yes_bid_dollars": f"{bid:.4f}", "no_bid_dollars": f"{no_bid:.4f}",
+                 "rules_primary": f"If the Federal Reserve does a {words}bps on {d:%B %d, %Y}, then the market resolves to Yes."}
+                for d in decisions for code, (words, bid, no_bid) in KALSHI_PRICES.items()]
+    above = {upper - 0.75: 0.98, upper - 0.5: 0.97, upper - 0.25: 0.92, upper: 0.12, upper + 0.25: 0.02}
+    return [{**base, "ticker": f"KXFED-{d:%y%b}-T{level:.2f}".upper(), "yes_bid_dollars": f"{p - 0.01:.4f}", "no_bid_dollars": f"{1 - p - 0.01:.4f}",
+             "rules_primary": "If the upper bound of the target federal funds rate published on the Federal Reserve's official website is "
+                              f"greater than {level:.2f}% following the Federal Reserve's {d:%b} {d.day}, {d.year} meeting, then the market resolves to Yes."}
+            for d in decisions for level, p in above.items()]
