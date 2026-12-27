@@ -1,8 +1,9 @@
 """
-Daily collector: save every FRED series in config.py to the private archive (data/store.py).
+Daily collector: save every FRED series in config.py, Fed funds futures prices and Kalshi's Fed quotes to the private
+archive (data/store.py).
 
-FRED keeps only about three years of the ICE spreads and overwrites revised numbers, so what isn't saved is lost.
-Safe to run twice: only new dates and changed values are added. Needs FRED_API_KEY and MACRO_DATA_DIR (.env);
+FRED keeps only about three years of the ICE spreads and overwrites revised numbers, and market quotes disappear, so what isn't
+saved is lost. Safe to run twice: only new dates and changed values are added, plus one more set of Kalshi quotes. Needs FRED_API_KEY and MACRO_DATA_DIR (.env);
 MACRO_BACKUP_DIR is optional. The archive is for personal use on this machine: ICE's terms don't allow republishing.
 
     python scripts/collect.py
@@ -20,9 +21,12 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv()
 
+import pandas as pd  # noqa: E402
+
 import config  # noqa: E402
-from data import store  # noqa: E402
+from data import kalshi, store  # noqa: E402
 from data.fred_data import fetch_fred_series  # noqa: E402
+from data.market_data import fetch_fed_futures  # noqa: E402
 
 RETRY_DELAYS = (2, 8)  # seconds
 
@@ -57,6 +61,57 @@ def collect(conn) -> tuple[int, list[str]]:
     return added, failed
 
 
+def collect_futures(conn) -> tuple[int, list[str]]:
+    """Daily closes of the Fed funds contracts, stored like any other series. A year is asked for each time, so days
+    the PC was off are caught up while Yahoo still lists the contract."""
+    low, high = config.FUTURES_PRICE_LIMITS
+    closes = fetch_fed_futures(pd.Timestamp.today().normalize())
+    if not closes:
+        raise ValueError("Yahoo returned no Fed funds contracts")
+    added, failed = 0, []
+    for ticker, series in closes.items():
+        if series.between(low, high).all():
+            added += store.add_observations(conn, ticker, series, "yahoo")
+        else:
+            failed.append(f"{ticker}: price outside {low:g} to {high:g}")
+    if len(closes) < 13:
+        failed.append(f"only {len(closes)} of 13 contracts came back")
+    return added, failed
+
+
+def collect_kalshi(conn) -> tuple[int, list[str]]:
+    """One capture of every open Fed market. A market whose rule we can't read is reported, not guessed at."""
+    captured_at, quotes, failed = store.utc_now(), [], []
+    for series in (kalshi.DECISION_SERIES, kalshi.LADDER_SERIES):
+        try:
+            markets = kalshi.fetch_markets(series)
+            if not markets:
+                raise ValueError("no open markets")
+        except Exception as e:
+            failed.append(f"{series}: {_reason(e)}")
+            continue
+        for market in markets:
+            try:
+                quotes.append(kalshi.to_quote(market))
+            except Exception as e:
+                failed.append(f"{market.get('ticker')}: {_reason(e)}")
+    return store.add_quotes(conn, "kalshi", quotes, captured_at), failed
+
+
+def run_quotes(conn, job: str, collect_quotes) -> bool:
+    """Run one quote source as its own job, so a failure doesn't touch the others. True if all went well."""
+    run = store.start_job(conn, job)
+    try:
+        added, failed = collect_quotes(conn)
+        status = "partial" if failed else "ok"
+        message = "; ".join([f"{added} rows added", *failed[:5]])
+    except Exception as e:
+        status, message = "failed", _reason(e)
+    store.finish_job(conn, run, status, message)
+    print(f"{job} {status}: {message}")
+    return status == "ok"
+
+
 def main() -> int:
     socket.setdefaulttimeout(60)  # fredapi sets none, so a stalled connection would hang the job
     try:
@@ -77,6 +132,7 @@ def main() -> int:
         message = "; ".join([f"{added} rows added, {total - len(failed)} of {total} series read", *failed])
         store.finish_job(conn, run, status, message)
         print(f"{status}: {message}")
+        quotes_ok = [run_quotes(conn, "futures", collect_futures), run_quotes(conn, "kalshi", collect_kalshi)]
 
         if backup_dir is not None:
             run = store.start_job(conn, "backup")
@@ -87,7 +143,7 @@ def main() -> int:
                 store.finish_job(conn, run, "failed", _reason(e))
                 print(f"Backup failed: {_reason(e)}", file=sys.stderr)
                 return 1
-        return 0 if not failed else 1
+        return 0 if not failed and all(quotes_ok) else 1
     finally:
         conn.close()
 

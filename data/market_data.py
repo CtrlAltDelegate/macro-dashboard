@@ -141,11 +141,27 @@ def fetch_profiles(tickers: list[str]) -> dict[str, dict[str, str]]:
 _FUTURES_MONTHS = "FGHJKMNQUVXZ"
 
 
+def _fed_futures_ticker(month: pd.Timestamp) -> str:
+    return f"ZQ{_FUTURES_MONTHS[month.month - 1]}{month:%y}.CBT"
+
+
+def fetch_fed_futures(today: pd.Timestamp, months_ahead: int = 12) -> dict[str, pd.Series]:
+    """{ticker: a year of daily closes} for this month's Fed funds contract and the next `months_ahead`.
+    Contracts that didn't come back are missing."""
+    tickers = [_fed_futures_ticker((today.to_period("M") + i).to_timestamp()) for i in range(months_ahead + 1)]
+    return fetch_closes(tickers, (today - pd.DateOffset(years=1)).date().isoformat())
+
+
+def fed_futures_month(ticker: str) -> pd.Timestamp:
+    """First day of the month a contract covers: "ZQF27.CBT" -> 2027-01-01."""
+    return pd.Timestamp(2000 + int(ticker[3:5]), _FUTURES_MONTHS.index(ticker[2]) + 1, 1)
+
+
 def fetch_fed_path(today: pd.Timestamp, months_ahead: int = 12) -> tuple[str, pd.Series]:
     """Fed funds rate priced by futures about a year out: ("Dec 2027", rate in %). Empty Series if unavailable.
     A 30-day Fed funds contract settles at 100 minus that month's average rate."""
     month = (today.to_period("M") + months_ahead).to_timestamp()
-    ticker = f"ZQ{_FUTURES_MONTHS[month.month - 1]}{month:%y}.CBT"
+    ticker = _fed_futures_ticker(month)
     closes = fetch_closes([ticker], (today - pd.DateOffset(years=1)).date().isoformat())
     return f"{month:%b %Y}", 100 - closes.get(ticker, pd.Series(dtype=float, index=pd.DatetimeIndex([])))
 

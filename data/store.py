@@ -114,6 +114,40 @@ def add_observations(conn: sqlite3.Connection, series_id: str, series: pd.Series
     return len(rows)
 
 
+def add_quotes(conn: sqlite3.Connection, source: str, quotes: list[dict], captured_at: str | None = None) -> int:
+    """Save one capture of market quotes. Every row shares the capture time. Returns the rows added."""
+    captured_at = captured_at or utc_now()
+    fields = ("instrument", "event_key", "bid", "ask", "last", "volume", "raw_json")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.executemany("INSERT INTO market_quotes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         [(captured_at, source, *(q.get(f) for f in fields)) for q in quotes])
+    return len(quotes)
+
+
+def connect_read_only(folder: Path) -> sqlite3.Connection | None:
+    """The archive for reading, or None if there isn't one yet. Creates and changes nothing."""
+    path = folder / DB_NAME
+    return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=30) if path.is_file() else None
+
+
+def read_series(conn: sqlite3.Connection, series_id: str) -> pd.Series:
+    """The latest value stored for each date."""
+    latest = dict(conn.execute(
+        "SELECT obs_date, value FROM observations WHERE series_id = ? ORDER BY first_seen, rowid", (series_id,)))
+    return pd.Series(latest.values(), index=pd.DatetimeIndex(list(latest)), dtype=float).sort_index()
+
+
+def read_daily_quotes(conn: sqlite3.Connection, source: str, since: str) -> dict[pd.Timestamp, pd.DataFrame]:
+    """{capture time (UTC): its quotes} for the last capture of each day from `since` on, oldest first."""
+    last = [t for t, in conn.execute(
+        "SELECT MAX(captured_at) FROM market_quotes WHERE source = ? AND captured_at >= ? "
+        "GROUP BY substr(captured_at, 1, 10) ORDER BY 1", (source, since))]
+    return {pd.Timestamp(t): pd.read_sql_query(
+        "SELECT instrument, event_key, bid, ask, last, volume, raw_json FROM market_quotes "
+        "WHERE source = ? AND captured_at = ?", conn, params=(source, t)) for t in last}
+
+
 def start_job(conn: sqlite3.Connection, job: str) -> int:
     """Record that a job began. A row left at 'running' means it was cut off."""
     return conn.execute("INSERT INTO job_runs (job, started_at, status) VALUES (?, ?, 'running')",
