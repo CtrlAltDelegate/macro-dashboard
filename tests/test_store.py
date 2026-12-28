@@ -9,7 +9,7 @@ import pytest
 import config
 import data.fred_data as fred_data
 from data import store
-from fakes import FRED_SERIES, FakeFred, fed_futures, kalshi_markets
+from fakes import FRED_SERIES, FakeFred, fake_vintages, fed_futures, kalshi_markets
 from scripts import collect
 
 
@@ -32,6 +32,7 @@ def job(fake_fred, monkeypatch, tmp_path):
     monkeypatch.setattr(collect, "RETRY_DELAYS", ())
     monkeypatch.setattr(collect, "fetch_fed_futures", lambda today: fed_futures(today))
     monkeypatch.setattr(collect.kalshi, "fetch_markets", kalshi_markets)
+    monkeypatch.setattr(collect, "fetch_vintages", fake_vintages)
     monkeypatch.setitem(FRED_SERIES, "CBBTCUSD", ("D", lambda n: np.linspace(300, 90000, n)))
     return tmp_path
 
@@ -118,8 +119,8 @@ def test_second_run_adds_nothing(job):
     assert collect.main() == 0
     assert rows(job, "SELECT COUNT(*) FROM observations") == count
     runs = rows(job, "SELECT job, status, message FROM job_runs ORDER BY rowid")
-    assert [r[:2] for r in runs] == [("collect", "ok"), ("futures", "ok"), ("kalshi", "ok"), ("backup", "ok")] * 2
-    assert runs[4][2].startswith("0 rows added") and runs[5][2] == "0 rows added" and runs[7][2] == "not due"
+    assert [r[:2] for r in runs] == [(j, "ok") for j in ("collect", "futures", "kalshi", "vintages", "backup")] * 2
+    assert runs[5][2].startswith("0 rows added") and runs[6][2] == runs[8][2] == "0 rows added" and runs[9][2] == "not due"
     assert len(list((job / "backup").iterdir())) == 1
 
 
@@ -152,6 +153,22 @@ def test_each_quote_source_survives_the_other_failing(job, monkeypatch):
     assert len(rows(job, "SELECT DISTINCT series_id FROM observations WHERE source = 'yahoo'")) == 13
     assert [s for s, in rows(job, "SELECT status FROM job_runs WHERE job IN ('futures', 'kalshi') ORDER BY rowid")] == [
         "failed", "ok", "ok", "partial"]
+
+
+def test_failed_vintage_download_keeps_the_old_copy_and_hides_the_key(job, monkeypatch):
+    assert collect.main() == 0
+    monkeypatch.setattr(config, "FRED_API_KEY", "s3cret")
+
+    def flaky(series_id):
+        if series_id == "UNRATE":
+            raise OSError("400 for https://example.test/?api_key=s3cret")
+        return fake_vintages(series_id).iloc[:2] if series_id == "PERMIT" else fake_vintages(series_id)
+
+    monkeypatch.setattr(collect, "fetch_vintages", flaky)
+    assert collect.main() == 1
+    (message,), = rows(job, "SELECT message FROM job_runs WHERE job = 'vintages' AND status = 'partial'")
+    assert "UNRATE" in message and "PERMIT: ValueError: only 2 vintage rows, down from 4" in message and "s3cret" not in message
+    assert rows(job, "SELECT COUNT(*), COUNT(DISTINCT series_id) FROM vintages") == [(28, 7)]
 
 
 def test_unreadable_rule_or_price_is_reported_not_saved(job, monkeypatch):

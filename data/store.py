@@ -114,6 +114,31 @@ def add_observations(conn: sqlite3.Connection, series_id: str, series: pd.Series
     return len(rows)
 
 
+def replace_vintages(conn: sqlite3.Connection, series_id: str, vintages: pd.DataFrame) -> int:
+    """Swap in a fresh copy of a series' vintages (FRED keeps them all, and closes old rows as new ones come). Returns the
+    rows gained. Fewer rows than before means a bad download, so the old copy is kept."""
+    rows = [(series_id, r.obs_date, None if pd.isna(r.value) else r.value, r.realtime_start, r.realtime_end)
+            for r in vintages.itertuples()]
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        before = conn.execute("SELECT COUNT(*) FROM vintages WHERE series_id = ?", (series_id,)).fetchone()[0]
+        if len(rows) < max(before, 1):
+            raise ValueError(f"only {len(rows)} vintage rows, down from {before}")
+        conn.execute("DELETE FROM vintages WHERE series_id = ?", (series_id,))
+        conn.executemany("INSERT INTO vintages VALUES (?, ?, ?, ?, ?)", rows)
+    return len(rows) - before
+
+
+def read_vintages(conn: sqlite3.Connection, series_id: str) -> pd.DataFrame:
+    df = pd.read_sql_query("SELECT obs_date, value, realtime_start, realtime_end FROM vintages WHERE series_id = ?",
+                           conn, params=(series_id,))
+    df["realtime_end"] = df["realtime_end"].replace("9999-12-31", "2262-01-01")  # the last date pandas can hold
+    for column in ("obs_date", "realtime_start", "realtime_end"):
+        df[column] = pd.to_datetime(df[column]).astype("datetime64[ns]")
+    df["value"] = df["value"].astype(float)
+    return df
+
+
 def add_quotes(conn: sqlite3.Connection, source: str, quotes: list[dict], captured_at: str | None = None) -> int:
     """Save one capture of market quotes. Every row shares the capture time. Returns the rows added."""
     captured_at = captured_at or utc_now()

@@ -51,6 +51,7 @@ from charts.build import (
     build_btc_cycle_multiple_chart,
     build_equity_drawdown_chart,
 )
+from charts.macro_state import build_outcomes_chart, build_state_odds_chart
 from charts.fed import build_fed_history_chart, build_fed_odds_chart
 from data import (
     fetch_valuation_data,
@@ -68,7 +69,7 @@ from data import (
     fetch_index_history,
     fed_futures_month,
 )
-from data import store
+from data import point_in_time, store
 from data.fomc import scheduled_decisions
 from models import (
     compute_risk_model,
@@ -87,6 +88,7 @@ from models import (
 )
 from models.btc_metrics import compute_btc_snapshot
 from models.btc_cycle_regression import compute_cycle_snapshot, cycle_history_table
+from models import analogs, macro_state
 from models.fed_odds import OUTCOMES
 from models.fed_view import FUTURES, KALSHI, FedOdds, build_fed_view, odds_history, odds_table
 from models.equity_cycle_reference import detect_bear_markets, current_drawdown_snapshot
@@ -495,6 +497,26 @@ def load_fed_view(folder: str) -> FedOdds | None:
         conn.close()
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def load_macro_state(folder: str) -> dict | None:
+    """Macro state by month, today's analogs and the backtest, from the private archive. None if there's no archive or no
+    vintages in it yet."""
+    conn = store.connect_read_only(Path(folder))
+    if conn is None:
+        return None
+    try:
+        source = point_in_time.load(conn, list(macro_state.INPUTS))
+    finally:
+        conn.close()
+    if not source.first_vintage:
+        return None
+    history = macro_state.state_history(source, pd.Timestamp.today().normalize())
+    if history.empty:
+        return None
+    return {"history": history, "analogs": analogs.find_analogs(history),
+            "scores": analogs.score_table(analogs.backtest(history))}
+
+
 @st.cache_data(ttl=86400)
 def load_equity_cycle_history():
     """Long-history (period='max') daily close for S&P 500 / NASDAQ, for bear-market
@@ -891,13 +913,14 @@ def _input_group(title: str, items: list) -> None:
         _model_input_cards(items)
 
 
-def _chart_card(title: str, about: str, fig, key: str, png_name: str, missing: str, footer: str = "") -> None:
-    """Chart tile for the grid: title, chart (with recession shading), optional footer, PNG export, collapsed description."""
+def _chart_card(title: str, about: str, fig, key: str, png_name: str, missing: str, footer: str = "",
+                shade: bool = True) -> None:
+    """Chart tile for the grid: title, chart (with recession shading, unless its x axis isn't dates), optional footer, PNG export, collapsed description."""
     st.subheader(title, anchor=False)
     if fig is None:
         st.info(missing)
         return
-    _plot(fig, key, describe=not footer)
+    _plot(fig, key, shade_recessions=shade, describe=not footer)
     if footer:
         st.caption(footer)
     _png_export(fig, png_name, key)
@@ -1359,7 +1382,7 @@ def _fed_odds_section(view: FedOdds) -> None:
                   "quarter-point steps. This assumes investors ask for no extra return for risk, and that only those two outcomes are possible, "
                   "so small chances of other moves show as zero.\n\n"
                   "**Kalshi:** the middle of each market's bid and ask, scaled so the five outcomes add up to 100%.",
-            fig=build_fed_odds_chart(view.odds), key="fed_odds", png_name="fed_odds.png",
+            fig=build_fed_odds_chart(view.odds), key="fed_odds", png_name="fed_odds.png", shade=False,
             missing="No usable futures or Kalshi odds.", footer="Bars run from cuts (blue) through hold (gray) to hikes (red).",
         ),
         dict(
@@ -1379,7 +1402,112 @@ def _fed_odds_section(view: FedOdds) -> None:
                    "for the next decision, from Kalshi's separate markets on how high the rate will be.")
 
 
+def _macro_state_section(history: pd.DataFrame) -> None:
+    now = history.iloc[-1]
+    if pd.isna(now["state"]):
+        st.info("Today's state is missing: at least one input has no recent reading.")
+        return
+    cols = st.columns(4)
+    with cols[0]:
+        same = (history["state"] == now["state"])[::-1]
+        months = int(same.cumprod().sum())
+        _metric_note("Macro state", now["state"], f"{'Borderline. ' if now['borderline'] else ''}In this state for {months} month{'s' if months != 1 else ''}")
+    with cols[1]:
+        _metric_note("Growth score", f"{now['growth']:+.2f}", "Above 0 = stronger than usual")
+    with cols[2]:
+        _metric_note("Inflation score", f"{now['inflation']:+.2f}", "Above 0 = higher than usual")
+    with cols[3]:
+        _metric_note("Stress flag", "On" if now["stress"] else "Off", f"Credit {now['credit']:+.1f}, Sahm rule {now['sahm']:.2f}")
+    with st.expander("How the macro state works"):
+        st.markdown(
+            "**Expansion:** growth above usual, inflation below. **Overheating:** both above. **Slowdown:** both below. "
+            "**Stagflation:** growth below, inflation above.\n\n"
+            "The growth score averages the 1-year changes in unemployment, building permits and jobless claims. The inflation score "
+            "uses core CPI. Each compares today with all history since the data began, in standard deviations, so \"below usual\" "
+            f"includes the high inflation of the 1970s and 80s. A score within {config.STATE_BORDERLINE:g} of zero is marked borderline: "
+            "small changes could flip the state.\n\n"
+            f"The stress flag turns on when credit spreads are {config.STRESS_CREDIT_Z:g} or more standard deviations above usual, or the Sahm "
+            f"rule reaches {config.STRESS_SAHM:.2f}. The Market Risk Level on the other tabs answers a different question: how stressed markets are.")
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _analogs_section(view: dict) -> None:
+    history, found, scores = view["history"], view["analogs"], view["scores"]
+    if found is None:
+        st.info("Not enough history, or a missing input today, so there are no similar months to show.")
+        return
+    if found.no_precedent:
+        st.warning("No close precedent: even the most similar past month is unusually different from today. Treat everything below with extra doubt.")
+    wins = analogs.beats_baselines(scores)
+    weak = [str(h) for h in analogs.HORIZONS if not wins.get(h)]
+    if weak:
+        st.info(f"At {_join(weak)} months ahead, similar months did not predict better than both simple rules in the backtest. "
+                "Use those odds as context only.")
+    outcomes = analogs.later_outcomes(history, found.picks.index, equity_cycle_series.get("S&P 500"))
+    now = history["state"].iloc[-1]
+    rows = {"Today": pd.Series({s: float(s == now) for s in macro_state.STATES}),
+            **{f"{h} months": found.odds.loc[h] for h in analogs.HORIZONS}}
+    _chart_grid([
+        dict(
+            title="Odds of Each Macro State",
+            about=f"The {len(found.picks)} past months most like today, on eight measures: growth, inflation, the real policy rate and its "
+                  "recent change, the yield curve, credit spreads, oil and unemployment. The odds are how often each state followed, counting closer "
+                  "matches more.",
+            fig=build_state_odds_chart(rows, found.no_precedent), key="state_odds", png_name="macro_state_odds.png", shade=False,
+            missing="No odds available.", footer=f"Worth about {found.effective_sample:.0f} equally weighted months.",
+        ),
+        dict(
+            title="What Followed Similar Months",
+            about="Each dot is one of the similar months, and the bar is the middle one. Yields and unemployment are changes in percentage "
+                  "points; stocks and oil are percent changes. The spread matters more than the middle.",
+            fig=build_outcomes_chart(outcomes, found.no_precedent), key="analog_outcomes", png_name="analog_outcomes.png", shade=False,
+            missing="No later outcomes available.", footer="Dots are similar months; the white bar is the median.",
+        ),
+    ])
+    with st.expander("The similar months"):
+        table = pd.DataFrame({"Month": [f"{d:%b %Y}" for d in found.picks.index], "State then": found.picks["state"].to_numpy(),
+                              "Distance": found.picks["distance"].to_numpy(), "Weight": 100 * found.picks["weight"].to_numpy()})
+        for name, label in (("stocks", "S&P 500"), ("unemployment", "Unemployment")):
+            if (name, 12) in outcomes:
+                table[f"{label}, 12 months later"] = outcomes[name, 12].to_numpy()
+        st.dataframe(table, hide_index=True, width="stretch", column_config={
+            "Distance": st.column_config.NumberColumn(format="%.2f"), "Weight": st.column_config.NumberColumn(format="%.0f%%"),
+            "S&P 500, 12 months later": st.column_config.NumberColumn(format="%+.0f%%"),
+            "Unemployment, 12 months later": st.column_config.NumberColumn(format="%+.1f pts")})
+    st.subheader("Backtest", anchor=False)
+    if scores.empty:
+        st.info("Not enough history to test yet.")
+        return
+    table = scores.assign(Data=scores["approximate"].map({True: "Approximate", False: "As first published"}))
+    st.dataframe(table[["Data", "horizon", "method", "brier", "log_loss", "months"]], hide_index=True, width="stretch", column_config={
+        "horizon": "Months ahead", "method": "Method", "months": "Forecasts",
+        "brier": st.column_config.NumberColumn("Brier score", format="%.3f"), "log_loss": st.column_config.NumberColumn("Log loss", format="%.3f")})
+    st.caption("Lower scores are better. Each past month was forecast using only what was known then. \"Approximate\" covers months before FRED "
+               "began recording first-published values, so it uses today's revised numbers with a normal release delay. \"Usual next state\" is "
+               "a tougher extra test: what most often followed the state at the time. Neighboring months overlap, so there are far fewer "
+               "independent tests than the forecast count suggests.")
+
+
 with tab_scenarios:
+    _macro_view = None
+    try:
+        _folder = store.private_dir("MACRO_DATA_DIR")
+        _macro_view = load_macro_state(str(_folder)) if _folder else None
+        _macro_problem = "Macro state appears after the next run of python scripts/collect.py." if _folder else ""
+    except Exception as e:
+        log.warning("Macro state failed: %s", e)
+        _macro_problem = "The macro state could not be calculated. See server logs."
+    if _macro_view is not None or _macro_problem:
+        st.header("Macro State", anchor=False)
+        if _macro_view is not None:
+            _macro_state_section(_macro_view["history"])
+        else:
+            st.info(_macro_problem)
+        st.divider()
+
     st.header("Fed Odds", anchor=False)
     try:
         _folder = store.private_dir("MACRO_DATA_DIR")
@@ -1393,6 +1521,10 @@ with tab_scenarios:
         else:
             st.info("This tab reads market quotes saved on your own computer. To set it up, set MACRO_DATA_DIR in .env to a "
                     "private folder outside this repo, then run: python scripts/collect.py (see SCHEDULE.md).")
+    if _macro_view is not None:
+        st.divider()
+        st.header("Historical Analogs", anchor=False)
+        _analogs_section(_macro_view)
 
 # ----- PDF brief: summary page + key charts, built on demand -----
 PDF_CHART_KEYS = ["net_liquidity", "macro_risk", "yield", "thermo"]

@@ -181,6 +181,21 @@ KALSHI_MAX_AGE = timedelta(hours=24)
 KALSHI_MAX_SPREAD = 0.10
 FED_ODDS_MAX_GAP = 0.10
 
+# Macro state and historical analogs (Scenarios tab): long monthly series beyond the ones above
+FRED_MACRO_STATE = {"CORE_PCE": "PCEPILFE", "TEN_YEAR": "GS10", "BILL_3M": "TB3MS", "BAA_YIELD": "BAA", "OIL_MONTHLY": "WTISPLC"}
+# Series whose first-published values are archived, because they are revised later
+VINTAGE_SERIES = ("UNRATE", "CPIAUCSL", "CPILFESL", "PCEPILFE", "GDPC1", "PERMIT", "ICSA")
+# Series whose publishers recalculate all of history, so never used in a backtest
+REWRITTEN_SERIES = ("NFCI", "THREEFYTP10")
+Z_LONG_MIN_MONTHS = 120
+STATE_BORDERLINE = 0.25
+STATE_MAX_AGE_MONTHS = 3
+STRESS_CREDIT_Z = 1.5
+STRESS_SAHM = 0.50
+ANALOG_COUNT = 20
+ANALOG_MIN_GAP = 6    # months between picks
+ANALOG_EXCLUDE = 12   # latest months left out, since what followed them isn't complete
+
 # Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
 BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
 
@@ -207,6 +222,11 @@ SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
     "BAMLC0A0CM": (_PCT, 0, 15),
     "BAA10Y": (_PCT, 0, 15),
     "DGS10": (_PCT, -2, 25),
+    "GS10": (_PCT, -2, 25),
+    "TB3MS": (_PCT, -2, 25),
+    "BAA": (_PCT, 0, 30),
+    "PCEPILFE": ("index, 2017 = 100", 5, 1_000),
+    "WTISPLC": ("dollars per barrel", -100, 500),
     "DGS2": (_PCT, -2, 25),
     "DGS3MO": (_PCT, -2, 25),
     "T10Y2Y": ("percentage points", -10, 10),
@@ -232,7 +252,7 @@ SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
 
 def fred_series_ids() -> list[str]:
     """Every FRED series used above, once each: what scripts/collect.py archives."""
-    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_POLICY, FRED_BRIEF)
+    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_POLICY, FRED_MACRO_STATE, FRED_BRIEF)
     ids = [sid for group in groups for sid in group.values()]
     return list(dict.fromkeys(
         [*ids, *FRED_MODEL_INPUTS, FRED_RECESSION, FRED_OIL, FRED_BTC, FRED_CPI, FRED_REAL_YIELD]))
