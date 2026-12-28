@@ -184,7 +184,7 @@ FED_ODDS_MAX_GAP = 0.10
 # Macro state and historical analogs (Scenarios tab): long monthly series beyond the ones above
 FRED_MACRO_STATE = {"CORE_PCE": "PCEPILFE", "TEN_YEAR": "GS10", "BILL_3M": "TB3MS", "BAA_YIELD": "BAA", "OIL_MONTHLY": "WTISPLC"}
 # Series whose first-published values are archived, because they are revised later
-VINTAGE_SERIES = ("UNRATE", "CPIAUCSL", "CPILFESL", "PCEPILFE", "GDPC1", "PERMIT", "ICSA")
+VINTAGE_SERIES = ("UNRATE", "CPIAUCSL", "CPILFESL", "PCEPILFE", "GDPC1", "PERMIT", "ICSA", "NROU")
 # Series whose publishers recalculate all of history, so never used in a backtest
 REWRITTEN_SERIES = ("NFCI", "THREEFYTP10")
 Z_LONG_MIN_MONTHS = 120
@@ -195,6 +195,24 @@ STRESS_SAHM = 0.50
 ANALOG_COUNT = 20
 ANALOG_MIN_GAP = 6    # months between picks
 ANALOG_EXCLUDE = 12   # latest months left out, since what followed them isn't complete
+
+# Fed model (Scenarios tab): the CBO's normal unemployment rate, and the Fed's median longer-run rate
+FRED_FED_MODEL = {"NORMAL_UNEMPLOYMENT": "NROU", "LONGER_RUN_RATE": "FEDTARMDLR"}
+STOCKS = "^GSPC"                 # S&P 500 from Yahoo, since FRED's SP500 has only ten years
+STOCKS_START = "1993-01-01"
+FED_TEST_START = "2004-01-01"    # backtest from here; the penalty is chosen on earlier meetings only
+FED_MIN_MEETINGS = 24
+FED_PENALTIES = (0.3, 1.0, 3.0, 10.0, 30.0)
+FORECAST_HORIZONS = (30, 7, 1)   # days before each decision that forecasts are saved
+# Gaps between the model and Kalshi. The model starts with little weight because it is unproven.
+GAP_MODEL_WEIGHT = 0.25
+GAP_MIN_EDGE = 0.05              # dollars per $1 contract, after costs
+KALSHI_FEE_RATE = 0.07           # x price x (1 - price) per contract
+# What the model must do before its gaps lose the "Unproven" label. Don't loosen these to get there sooner.
+GATE_MEETINGS = 24
+GATE_HORIZON = 7
+GATE_DRAWS = 10_000
+GATE_SEED = 20270127
 
 # Stress tests (Scenarios tab); the scenarios themselves are in scenarios.yaml
 STRESS_WEEKS = 156       # history used for sensitivities
@@ -237,6 +255,8 @@ SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
     "TB3MS": (_PCT, -2, 25),
     "BAA": (_PCT, 0, 30),
     "PCEPILFE": ("index, 2017 = 100", 5, 1_000),
+    "NROU": (_PCT, 1, 15),
+    "FEDTARMDLR": (_PCT, 0, 15),
     "WTISPLC": ("dollars per barrel", -100, 500),
     "DGS2": (_PCT, -2, 25),
     "DGS3MO": (_PCT, -2, 25),
@@ -263,7 +283,8 @@ SERIES_LIMITS: dict[str, tuple[str, float, float]] = {
 
 def fred_series_ids() -> list[str]:
     """Every FRED series used above, once each: what scripts/collect.py archives."""
-    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_POLICY, FRED_MACRO_STATE, FRED_BRIEF)
+    groups = (FRED_VALUATION, FRED_MACRO_RISK, FRED_YIELD_CURVE, FRED_LIQUIDITY, FRED_FISCAL, FRED_POLICY, FRED_MACRO_STATE, FRED_FED_MODEL,
+              FRED_BRIEF)
     ids = [sid for group in groups for sid in group.values()]
     return list(dict.fromkeys(
         [*ids, *FRED_MODEL_INPUTS, FRED_RECESSION, FRED_OIL, FRED_BTC, FRED_CPI, FRED_REAL_YIELD]))

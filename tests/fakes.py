@@ -32,6 +32,8 @@ FRED_SERIES = {
     "DPRIME": ("B", lambda n: np.full(n, 7.25)),
     "DFF": ("D", lambda n: np.full(n, 4.14)),
     "PCEPILFE": ("MS", lambda n: 90 * 1.025 ** (np.arange(n) / 12)),
+    "NROU": ("QS", lambda n: np.full(n, 4.3)),
+    "FEDTARMDLR": ("QS", lambda n: np.full(n, 3.4)),
     "GS10": ("MS", lambda n: 3 + np.sin(np.arange(n) / 30)),
     "TB3MS": ("MS", lambda n: 2 + 1.5 * np.sin(np.arange(n) / 35)),
     "BAA": ("MS", lambda n: 5 + np.sin(np.arange(n) / 25)),

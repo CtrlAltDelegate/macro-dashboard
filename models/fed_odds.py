@@ -111,6 +111,11 @@ def kalshi_odds(quotes: pd.DataFrame) -> tuple[pd.DataFrame, dict[pd.Timestamp, 
     return pd.DataFrame(odds.values(), index=pd.DatetimeIndex(list(odds)), columns=[*OUTCOMES, "raw_sum"]), problems
 
 
+def decision_quotes(quotes: pd.DataFrame) -> pd.DataFrame:
+    """The five-outcome markets, with each one's decision and outcome."""
+    return _mapped(quotes, "outcome")
+
+
 def ladder_odds(quotes: pd.DataFrame, decision: pd.Timestamp, upper: float) -> dict[str, float] | None:
     """The same odds from the "rate above X%" markets, for the next decision only: later ones also depend on the
     decisions before them. upper: today's target upper bound. None if a needed level has no usable quote."""

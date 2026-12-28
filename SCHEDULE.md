@@ -120,12 +120,16 @@ workflows in repos with no activity for 60 days; re-enable from the Actions tab 
 FRED serves only about three years of the ICE credit spreads and replaces revised numbers. A changed value adds a row;
 nothing is overwritten.
 
-For seven series that get revised (jobs, inflation, GDP, permits and claims), it also keeps every version FRED has published,
+For eight series that get revised (jobs, normal unemployment, inflation, GDP, permits and claims), it also keeps every version FRED has published,
 in the `vintages` table, so backtests see only what was known at the time.
 
 It also saves the market prices behind the Scenarios tab: 13 monthly Fed funds futures contracts from Yahoo, and every open
-Fed market on Kalshi (public prices, no account). Kalshi quotes can't be downloaded later, so a missed day stays missing. No
-other Yahoo prices are archived.
+Fed market on Kalshi (public prices, no account). Kalshi quotes can't be downloaded later, so a missed day stays missing. The
+S&P 500's daily closes are saved too, for the Fed model. No other Yahoo prices are archived.
+
+Last, it saves Fed forecasts 30, 7 and 1 days before each decision: the model, its benchmark, futures and Kalshi. They can never be edited.
+If the PC is off or a source is down for that whole day (Eastern time), the forecast is recorded as `missed` and never filled in. The day after
+a decision, the result is saved and the forecasts are scored.
 
 1. In `.env`, set `FRED_API_KEY` and `MACRO_DATA_DIR` (a full path outside this repo; the job refuses one inside it).
    Avoid synced folders such as OneDrive, which can corrupt an open database. Optionally set `MACRO_BACKUP_DIR` for a
@@ -137,7 +141,7 @@ other Yahoo prices are archived.
 **Once a year,** when the Fed publishes the next year's dates, add them to `data/fomc_calendar.csv` from
 [its calendar](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm). A test fails when fewer than two dates are left.
 
-FRED series, futures, Kalshi, vintages and backups are each recorded in the `job_runs` table: `ok`, `partial` (some series failed) or `failed`. The archive is for
+FRED series, futures, Kalshi, vintages, stocks, outcomes, forecasts and backups are each recorded in the `job_runs` table: `ok`, `partial` (some series failed) or `failed`. The archive is for
 personal use on this machine; ICE's terms do not allow republishing its data, so never commit or share it.
 
 ## Your positions for the stress tests (optional)

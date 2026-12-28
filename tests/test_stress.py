@@ -262,6 +262,7 @@ def test_holdings_never_reach_the_ai_exports_or_logs(fake_fred, offline_markets,
     monkeypatch.setattr(ai_summary, "claude_api_key", lambda: "test-key")
     monkeypatch.setattr(ai_summary, "ai_summary_available", lambda: True)
     monkeypatch.setattr(ai_summary, "generate_ai_summary", lambda *a, **k: prompts.append(repr((a, k))))
+    monkeypatch.setattr(ai_summary, "generate_scenario_read", lambda *a, **k: (prompts.append("scenarios" + repr((a, k))) or "Read.", True))
     import plotly.io as pio
 
     import pdf_report
@@ -276,7 +277,7 @@ def test_holdings_never_reach_the_ai_exports_or_logs(fake_fred, offline_markets,
     assert not any("stress" in str(k) for k in exports)
     next(c for c in at.sidebar.checkbox if "AI" in c.label).check().run()
     next(b for b in at.button if b.key == "prep_pdf").click().run()
-    assert prompts and pdfs
+    assert any(p.startswith("scenarios") and "reference_basket_percent_change" in p for p in prompts) and len(prompts) >= 2 and pdfs
     for private in ("ZZPRIV", "ZZGONE", "98765", "98,765", "4321"):
         for where in (prompts, images, pdfs, [r.getMessage() for r in caplog.records]):
             assert not any(private in item for item in where), private

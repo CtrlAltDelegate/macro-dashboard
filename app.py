@@ -69,14 +69,13 @@ from data import (
     fetch_model_input_series,
     fetch_recession_periods,
     fetch_index_history,
-    fed_futures_month,
 )
-from data import point_in_time, store, stress_inputs
-from data.fomc import scheduled_decisions
+from data import fed_inputs, point_in_time, store, stress_inputs
 from models import (
     compute_risk_model,
     compute_net_liquidity,
     credit_stress,
+    is_stale,
     screen,
     collect_signals,
     signal_changes,
@@ -90,9 +89,9 @@ from models import (
 )
 from models.btc_metrics import compute_btc_snapshot
 from models.btc_cycle_regression import compute_cycle_snapshot, cycle_history_table
-from models import analogs, macro_state, stress
+from models import analogs, fed_model, gaps, macro_state, scenario_facts, scorecard, stress
 from models.fed_odds import OUTCOMES
-from models.fed_view import FUTURES, KALSHI, FedOdds, build_fed_view, odds_history, odds_table
+from models.fed_view import FUTURES, KALSHI, FedOdds, odds_history, odds_table
 from models.equity_cycle_reference import detect_bear_markets, current_drawdown_snapshot
 
 try:
@@ -106,11 +105,13 @@ except ImportError:
     fetch_recent_macro_news = lambda *a, **k: []
     rank_macro_relevance = lambda x, max_return=5: x[:max_return]
 try:
-    from ai_summary import build_macro_signal_payload, changes_for_prompt, generate_ai_summary, ai_summary_available
+    from ai_summary import (build_macro_signal_payload, changes_for_prompt, generate_ai_summary, generate_scenario_read,
+                            ai_summary_available)
 except ImportError:
     build_macro_signal_payload = lambda **k: {}
     changes_for_prompt = lambda changes, limit=8: []
     generate_ai_summary = lambda *a, **k: None
+    generate_scenario_read = lambda facts, *a: (scenario_facts.fallback_text(facts), False)
     ai_summary_available = lambda: False
 
 try:
@@ -488,13 +489,43 @@ def load_fed_view(folder: str) -> FedOdds | None:
     if conn is None:
         return None
     try:
-        now = pd.Timestamp.now(tz="UTC")
-        tickers = [t for t, in conn.execute("SELECT DISTINCT series_id FROM observations WHERE source = 'yahoo'")
-                   if t.startswith("ZQ")]
-        closes = pd.DataFrame({fed_futures_month(t): store.read_series(conn, t) for t in tickers}).sort_index()
-        captures = store.read_daily_quotes(conn, "kalshi", (now - pd.Timedelta(days=90)).isoformat())
-        return build_fed_view(closes, store.read_series(conn, "DFF"), store.read_series(conn, "DFEDTARU"), captures,
-                              scheduled_decisions(), now)
+        return fed_inputs.load_view(conn, pd.Timestamp.now(tz="UTC"))
+    finally:
+        conn.close()
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def load_fed_model(folder: str, day: pd.Timestamp) -> dict | None:
+    """The Fed model's odds for the next decision, made on `day`, and its backtest. None until the collector has saved its inputs."""
+    conn = store.connect_read_only(Path(folder))
+    if conn is None:
+        return None
+    try:
+        source, decisions = fed_inputs.load_model_source(conn), fed_inputs.load_decisions(conn)
+    finally:
+        conn.close()
+    if source is None:
+        return None
+    upcoming = fed_inputs.scheduled_decisions()
+    upcoming = upcoming[upcoming >= day]
+    made = fed_model.forecast(source, decisions, upcoming[0], day) if len(upcoming) else {}
+    scores = fed_model.backtest(fed_model.build_sample(source, decisions, config.GATE_HORIZON))
+    return {"decision": upcoming[0] if len(upcoming) else None, "made": made, "scores": scores,
+            "beats_rules": fed_model.beats_baselines(scores)}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_forecast_log(folder: str) -> dict | None:
+    """Saved forecasts and their scores, the latest run of each job, and series with no recent reading."""
+    conn = store.connect_read_only(Path(folder))
+    if conn is None:
+        return None
+    try:
+        forecasts = store.read_forecasts(conn)
+        today = pd.Timestamp.today().normalize()
+        dates = {sid: store.recent_dates(conn, sid) for sid in (*config.fred_series_ids(), config.STOCKS)}
+        return {"forecasts": forecasts, "scored": scorecard.score_forecasts(forecasts, store.read_outcomes(conn)), "runs": store.last_runs(conn),
+                "stale": {sid: d[-1] if len(d) else None for sid, d in dates.items() if is_stale(d, today)}}
     finally:
         conn.close()
 
@@ -1368,7 +1399,7 @@ with tab_fiscal:
         ),
     ])
 
-def _fed_odds_section(view: FedOdds) -> None:
+def _fed_odds_section(view: FedOdds, model: dict | None) -> None:
     ages = []
     if view.futures_date is not None:
         ages.append(f"Futures prices: close of {view.futures_date:%b} {view.futures_date.day}")
@@ -1379,17 +1410,25 @@ def _fed_odds_section(view: FedOdds) -> None:
         st.caption(" · ".join(ages))
     for note in view.notes:
         st.info(_md(note))
-    if not view.odds:
-        return
     apart = [f"{d:%b} {d.day}" for d in view.odds if view.disagree(d)]
     if apart:
         st.warning(f"Sources disagree: futures and Kalshi differ by more than {100 * config.FED_ODDS_MAX_GAP:.0f} points on at "
                    f"least one outcome for {', '.join(apart)}.")
 
-    decisions = list(view.odds)
+    odds = {d: dict(sources) for d, sources in view.odds.items()}
+    if model and fed_model.MODEL in model["made"]:
+        odds[model["decision"]] = {**odds.get(model["decision"], {}), fed_model.MODEL: model["made"][fed_model.MODEL]["odds"]}
+        odds = dict(sorted(odds.items()))
+        if not model["beats_rules"]:
+            st.info("The model did not beat every simple rule throughout its backtest, so use its odds as context only. The scores are under Scorecard.")
+    else:
+        st.info("The Fed model has no odds right now: one of its inputs hasn't been saved yet, or has no recent reading.")
+    if not odds:
+        return
+    decisions = list(odds)
     left, right = st.columns(2, gap="large")
     decision = left.selectbox("Decision", decisions, format_func=lambda d: f"{d:%b} {d.day}, {d.year}", key="fed_decision")
-    first = next(iter(view.odds[decision].values()))
+    first = next(iter(odds[decision].values()))
     outcome = right.selectbox("Outcome", OUTCOMES, index=OUTCOMES.index(max(OUTCOMES, key=first.get)),
                               format_func=str.capitalize, key=f"fed_outcome_{decision:%Y%m%d}")
     title = f"Odds of {outcome}, {decision:%b} {decision.day}"
@@ -1402,8 +1441,10 @@ def _fed_odds_section(view: FedOdds) -> None:
                   "solved together for the rate after each decision. The expected move is then split between the two nearest "
                   "quarter-point steps. This assumes investors ask for no extra return for risk, and that only those two outcomes are possible, "
                   "so small chances of other moves show as zero.\n\n"
-                  "**Kalshi:** the middle of each market's bid and ask, scaled so the five outcomes add up to 100%.",
-            fig=build_fed_odds_chart(view.odds), key="fed_odds", png_name="fed_odds.png", shade=False,
+                  "**Kalshi:** the middle of each market's bid and ask, scaled so the five outcomes add up to 100%.\n\n"
+                  "**Model:** next decision only. It uses inflation, unemployment, the last decision and stocks, and never market odds or yields. "
+                  "It learned from every scheduled decision since 1994.",
+            fig=build_fed_odds_chart(odds), key="fed_odds", png_name="fed_odds.png", shade=False,
             missing="No usable futures or Kalshi odds.", footer="Bars run from cuts (blue) through hold (gray) to hikes (red).",
         ),
         dict(
@@ -1416,11 +1457,125 @@ def _fed_odds_section(view: FedOdds) -> None:
     ])
     with st.expander("All odds"):
         percent = {o: st.column_config.NumberColumn(o.capitalize(), format="%.0f%%") for o in OUTCOMES}
-        st.dataframe(odds_table(view), hide_index=True, width="stretch", column_config={
+        st.dataframe(odds_table(FedOdds(odds, view.history)), hide_index=True, width="stretch", column_config={
             **percent, "Hold, 1-week change": st.column_config.NumberColumn(format="%+.0f pts"),
             "Raw sum": st.column_config.NumberColumn(format="%.2f")})
         st.caption("Raw sum is the total of Kalshi's midpoints before scaling to 100%. \"Kalshi rate levels\" is a cross-check "
                    "for the next decision, from Kalshi's separate markets on how high the rate will be.")
+
+
+def _find_gaps(view: FedOdds | None, model: dict | None) -> tuple[pd.DataFrame | None, str]:
+    """(gaps for the next decision, why nothing can be flagged). None if there is nothing to compare."""
+    if not view or not model or fed_model.MODEL not in model["made"]:
+        return None, "Gaps need the Fed model's odds, which aren't available right now."
+    decision = model["decision"]
+    if decision not in view.quotes:
+        return None, f"Kalshi has no usable quotes for {decision:%b} {decision.day}, so there is nothing to compare."
+    problem = "" if FUTURES in view.odds[decision] else "There are no futures odds to check Kalshi against, so nothing is flagged."
+    if view.disagree(decision):
+        problem = "Futures and Kalshi disagree about this decision, so nothing is flagged."
+    return gaps.gap_table(model["made"][fed_model.MODEL]["odds"], view.quotes[decision], not problem), problem
+
+
+def _gaps_section(found: pd.DataFrame | None, problem: str, model: dict | None, proven: bool) -> None:
+    if problem:
+        st.info(problem)
+    if found is None:
+        return
+    decision, flagged = model["decision"], found[found["flag"]]
+    label = "" if proven else f"**{scorecard.UNPROVEN}.** "
+    if len(flagged):
+        st.warning(_md(label + f"{decision:%b} {decision.day}: " + "; ".join(
+            f"{g.outcome}, {g.side} side, {100 * g.edge:.1f} cents per $1 contract after costs" for g in flagged.itertuples()) + "."))
+    elif not problem:
+        st.caption(f"No gap of {100 * config.GAP_MIN_EDGE:.0f} cents or more for {decision:%b} {decision.day}.")
+    table = found.assign(outcome=found["outcome"].str.capitalize(), side=found["side"].str.capitalize(), edge=100 * found["edge"],
+                         flag=found["flag"].map({True: "Flag" if proven else scorecard.UNPROVEN, False: ""}),
+                         **{c: 100 * found[c] for c in ("model", "market", "blend")})
+    percent = {c: st.column_config.NumberColumn(name, format="%.1f%%") for c, name in (("model", "Model"), ("market", "Kalshi"), ("blend", "Blend"))}
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "outcome": "Outcome", **percent, "side": "Better side", "flag": "Result",
+        "edge": st.column_config.NumberColumn("After costs (cents)", format="%+.1f")})
+    weight = 100 * config.GAP_MODEL_WEIGHT
+    st.caption(f"The blend is {weight:.0f}% model and {100 - weight:.0f}% Kalshi. After costs is what a {_md('$1')} contract would gain on average if the blend were "
+               "right, after the spread and fee. Kalshi rounds fees up, so small orders cost a little more. This is a tracking experiment, not a "
+               "suggestion to trade.")
+
+
+def _score_columns() -> dict:
+    return {"method": "Method", "meetings": "Meetings", "brier": st.column_config.NumberColumn("Brier score", format="%.3f"),
+            "log_loss": st.column_config.NumberColumn("Log loss", format="%.3f")}
+
+
+def _calibration_table(rows: pd.DataFrame) -> None:
+    st.dataframe(scorecard.calibration(rows[list(OUTCOMES)].to_numpy(), rows["outcome"].to_numpy()), hide_index=True, width="stretch", column_config={
+        "range": "Odds given", "said": st.column_config.NumberColumn("Average odds", format="%.0f%%"),
+        "happened": st.column_config.NumberColumn("How often it happened", format="%.0f%%"), "count": "Forecasts"})
+
+
+def _scorecard_section(log_view: dict | None, model: dict | None, status: scorecard.Gate | None) -> None:
+    st.subheader("Live Forecasts", anchor=False)
+    if log_view is None:
+        st.info("The forecast log could not be read.")
+    else:
+        forecasts, scored = log_view["forecasts"], log_view["scored"]
+        saved = int((forecasts["status"] == "ok").sum())
+        cols = st.columns(3)
+        with cols[0]:
+            _metric_note("Forecasts saved", str(saved), "30, 7 and 1 days before each decision")
+        with cols[1]:
+            _metric_note("Missed", str(len(forecasts) - saved), "PC off or a source down; never filled in later")
+        with cols[2]:
+            _metric_note("Meetings toward proof", f"{status.meetings} of {config.GATE_MEETINGS}", "Model and Kalshi both scored 7 days ahead")
+        if scored.empty:
+            st.info("No forecast has been scored yet. Scores appear the day after a decision that has saved forecasts.")
+        else:
+            st.dataframe(scorecard.live_table(scored), hide_index=True, width="stretch", column_config={
+                "horizon": "Days ahead", **_score_columns(), "skill": st.column_config.NumberColumn("Skill vs. Kalshi", format="%+.2f")})
+            week = scored[(scored["horizon"] == config.GATE_HORIZON) & (scored["method"] == fed_model.MODEL)]
+            if len(week):
+                with st.expander("Live calibration of the model, 7 days ahead"):
+                    _calibration_table(week)
+        if not np.isnan(status.low):
+            st.caption(f"Kalshi's score minus the model's, 7 days ahead: 90% range {status.low:+.3f} to {status.high:+.3f}. Above 0 favors the model.")
+        st.caption(f"The \"Unproven\" label comes off only after {config.GATE_MEETINGS} live meetings, about three years, and only if "
+                   "the 90% range for its lead over Kalshi is entirely above 0.")
+
+    st.subheader("Fed Model Backtest", anchor=False)
+    if not model or model["scores"].empty:
+        st.info("The backtest appears after the collector has saved the model's inputs.")
+    else:
+        table = fed_model.backtest_table(model["scores"])
+        table.insert(0, "Data", table.pop("approximate").map({True: "Approximate", False: "As first published"}))
+        st.dataframe(table, hide_index=True, width="stretch", column_config=_score_columns())
+        st.caption("Lower scores are better. Forecasts made 7 days ahead, from 2004 on, each using only earlier meetings and what was known then. \"Benchmark\" "
+                   "adds the 2-year yield, so it partly copies the market. \"Approximate\" covers years before FRED kept the published history of normal "
+                   "unemployment. This is not a record of live forecasts, and there are no old Kalshi prices to compare with.")
+        with st.expander("Backtest calibration of the model"):
+            _calibration_table(model["scores"][model["scores"]["method"] == fed_model.MODEL])
+
+    st.subheader("Data Health", anchor=False)
+    if log_view is None:
+        return
+    runs = log_view["runs"]
+    main = runs[runs["job"] == "collect"]
+    if main.empty:
+        st.warning("The collector has never run.")
+    else:
+        age = pd.Timestamp.now(tz="UTC") - pd.Timestamp(main["started_at"].iloc[0])
+        hours = age.total_seconds() / 3600
+        text = f"Last collector run: {pd.Timestamp(main['started_at'].iloc[0]).tz_convert('America/New_York'):%b %d, %I:%M %p} ET ({hours:.0f} hours ago)."
+        (st.warning if hours > 36 else st.caption)(text)
+    bad = runs[runs["status"] != "ok"]
+    if len(bad):
+        st.warning(_md("Jobs with a problem on their last run: " + "; ".join(f"{r.job} ({r.status})" for r in bad.itertuples()) + "."))
+    stale = log_view["stale"]
+    if stale:
+        st.warning("No recent reading: " + ", ".join(f"{sid} ({'none saved' if d is None else f'last {d:%b %d, %Y}'})" for sid, d in stale.items()) + ".")
+    elif not len(bad):
+        st.caption("Every saved series is up to date.")
+    with st.expander("Each job's last run"):
+        st.dataframe(runs.drop(columns="message"), hide_index=True, width="stretch", column_config={"job": "Job", "started_at": "Started (UTC)", "status": "Status"})
 
 
 def _macro_state_section(history: pd.DataFrame) -> None:
@@ -1516,6 +1671,46 @@ def _dollars(v: float) -> str:
     return "n/a" if pd.isna(v) else _md(f"{'-' if round(v) < 0 else ''}${abs(round(v)):,}")
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_basket_results(folder: str, _stocks: pd.Series, stocks_through: str) -> pd.Series | None:
+    """The reference basket's percent change in each scenario, for the AI explanation. It never sees the owner's positions."""
+    loaded = load_stress_factors(folder, _stocks, stocks_through)
+    weekly = stress.weekly_moves(loaded[0]) if loaded else pd.DataFrame()
+    if len(weekly) < config.STRESS_MIN_WEEKS:
+        return None
+    today = pd.Timestamp.today().normalize()
+    closes = stress_inputs.fresh_prices(load_private_prices(tuple(stress_inputs.REFERENCE_BASKET)), today)
+    basket = stress_inputs.reference_basket(closes)
+    if len(basket) < len(stress_inputs.REFERENCE_BASKET):
+        return None
+    scenarios, replays = stress_inputs.load_scenarios()
+    result = stress.run_scenarios(basket, closes, {t: stress.fit_sensitivity(t, s, weekly) for t, s in closes.items()}, loaded[0], weekly,
+                                  scenarios, replays, loaded[1], today)
+    return 100 * result.totals / float(result.value.sum())
+
+
+def _scenario_read() -> None:
+    """The AI's explanation of this tab, or the same reading by rule if its numbers don't check out."""
+    stocks, basket = equity_cycle_series.get("S&P 500"), None
+    try:
+        if stocks is not None and not stocks.empty:
+            basket = load_basket_results(str(_folder), stocks, str(stocks.index[-1]))
+    except Exception as e:
+        log.warning("Reference basket failed: %s", type(e).__name__)
+    made = _fed_model_view["made"].get(fed_model.MODEL) if _fed_model_view else None
+    model = {"decision": _fed_model_view["decision"], "odds": made["odds"], "beats_rules": _fed_model_view["beats_rules"]} if made else None
+    facts = scenario_facts.build_facts(_macro_view, _fed_view, model, _gaps_found, basket)
+    if not facts:
+        return
+    with st.spinner("Explaining the scenarios…"):
+        text, by_ai = generate_scenario_read(facts, date.today().isoformat())
+    st.header("What This Page Says", anchor=False)
+    st.markdown(_md(text))
+    st.caption("Written by AI from this page's numbers, each checked against the source. It uses the reference basket, never your positions." if by_ai else
+               "Written by rule: the AI was unavailable, or used a number that isn't on this page.")
+    st.divider()
+
+
 def _stress_section(folder: Path, picks: pd.DataFrame | None) -> None:
     """Holdings are shown here and go nowhere else, so nothing in this section has an export button."""
     today = pd.Timestamp.today().normalize()
@@ -1531,7 +1726,7 @@ def _stress_section(folder: Path, picks: pd.DataFrame | None) -> None:
 
     if held is None:
         st.info(f"No {stress_inputs.HOLDINGS} found, so this uses a reference basket: {_dollars(stress_inputs.REFERENCE_VALUE)} split equally "
-                "between seven broad funds and Bitcoin. To test your own positions, see SCHEDULE.md.")
+                "between six broad funds and Bitcoin. To test your own positions, see SCHEDULE.md.")
         tickers = tuple(stress_inputs.REFERENCE_BASKET)
     else:
         positions, problems = held
@@ -1638,7 +1833,8 @@ FACTOR_HEADINGS = {c: f"{FACTOR_NAMES[c]} {'+1%' if percent else '+10 bp'}" for 
 
 
 with tab_scenarios:
-    _macro_view = _folder = None
+    _read_slot = st.container()  # filled last, once everything it explains is known
+    _macro_view = _folder = _fed_view = _fed_model_view = _log_view = _gaps_found = None
     try:
         _folder = store.private_dir("MACRO_DATA_DIR")
         _macro_view = load_macro_state(str(_folder)) if _folder else None
@@ -1663,7 +1859,19 @@ with tab_scenarios:
         st.warning("The saved market quotes could not be read. See server logs.")
     else:
         if _fed_view is not None:
-            _fed_odds_section(_fed_view)
+            _gaps_problem = "Gaps need the Fed model's odds, which could not be calculated."
+            try:
+                _fed_model_view = load_fed_model(str(_folder), fed_inputs.fed_day(pd.Timestamp.now(tz="UTC")))
+                _log_view = load_forecast_log(str(_folder))
+                _gaps_found, _gaps_problem = _find_gaps(_fed_view, _fed_model_view)
+            except Exception as e:
+                log.warning("Fed model or forecast log failed: %s", e)
+                st.warning("The Fed model or forecast log could not be read. See server logs.")
+            _gate = scorecard.gate(_log_view["scored"]) if _log_view else None
+            _fed_odds_section(_fed_view, _fed_model_view)
+            st.divider()
+            st.header("Gaps", anchor=False)
+            _gaps_section(_gaps_found, _gaps_problem, _fed_model_view, bool(_gate and _gate.passed))
         else:
             st.info("This tab reads market quotes saved on your own computer. To set it up, set MACRO_DATA_DIR in .env to a "
                     "private folder outside this repo, then run: python scripts/collect.py (see SCHEDULE.md).")
@@ -1684,6 +1892,13 @@ with tab_scenarios:
         st.divider()
         st.header("Historical Analogs", anchor=False)
         _analogs_section(_macro_view)
+    if _fed_view is not None:
+        st.divider()
+        st.header("Scorecard and Data Health", anchor=False)
+        _scorecard_section(_log_view, _fed_model_view, _gate)
+    if _folder and enable_ai:
+        with _read_slot:
+            _scenario_read()
 
 # ----- PDF brief: summary page + key charts, built on demand -----
 PDF_CHART_KEYS = ["net_liquidity", "macro_risk", "yield", "thermo"]

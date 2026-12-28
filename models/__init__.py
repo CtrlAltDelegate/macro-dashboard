@@ -12,7 +12,7 @@ from .rotation import prepare_rotation_curves, prepare_rotation_zscore
 from .regime import prepare_regime_curves
 from .timeseries import change_over, latest_change, yoy_fetch_start
 from .liquidity import compute_net_liquidity
-from .units import range_problem, screen
+from .units import is_stale, range_problem, screen
 from .signals import Signal, SignalChange, collect_signals, signal_changes, last_issue_date
 
 __all__ = [
@@ -23,6 +23,7 @@ __all__ = [
     "compute_pillar_scores",
     "compute_risk_model",
     "credit_stress",
+    "is_stale",
     "range_problem",
     "screen",
     "warmup_start",
