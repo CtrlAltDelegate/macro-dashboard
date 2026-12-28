@@ -28,6 +28,7 @@ Five tabs, plus a readout strip, optional AI interpretation, Macro Drivers headl
 - **Scenarios** — reads a private archive on your own computer (see [SCHEDULE.md](SCHEDULE.md)):
   - **Macro State** — Expansion, Overheating, Slowdown or Stagflation, from growth and core inflation against all history known at the time. This says what kind of economy it is; the Market Risk Level says how stressed markets are.
   - **Fed Odds** — odds of each Fed decision from Fed funds futures and Kalshi.
+  - **Stress Tests** — what your positions (or a reference basket) might gain or lose in the scenarios in [scenarios.yaml](scenarios.yaml), in three past crashes, and over 10,000 simulated quarters.
   - **Historical Analogs** — the 20 past months most like today, what followed, and a backtest of whether that predicts anything.
 
 ## Setup

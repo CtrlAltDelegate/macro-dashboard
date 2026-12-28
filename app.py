@@ -53,7 +53,9 @@ from charts.build import (
 )
 from charts.macro_state import build_outcomes_chart, build_state_odds_chart
 from charts.fed import build_fed_history_chart, build_fed_odds_chart
+from charts.stress import build_scenario_chart, build_simulation_chart
 from data import (
+    fetch_closes,
     fetch_valuation_data,
     fetch_macro_risk_data,
     fetch_yield_curve_data,
@@ -69,7 +71,7 @@ from data import (
     fetch_index_history,
     fed_futures_month,
 )
-from data import point_in_time, store
+from data import point_in_time, store, stress_inputs
 from data.fomc import scheduled_decisions
 from models import (
     compute_risk_model,
@@ -88,7 +90,7 @@ from models import (
 )
 from models.btc_metrics import compute_btc_snapshot
 from models.btc_cycle_regression import compute_cycle_snapshot, cycle_history_table
-from models import analogs, macro_state
+from models import analogs, macro_state, stress
 from models.fed_odds import OUTCOMES
 from models.fed_view import FUTURES, KALSHI, FedOdds, build_fed_view, odds_history, odds_table
 from models.equity_cycle_reference import detect_bear_markets, current_drawdown_snapshot
@@ -515,6 +517,25 @@ def load_macro_state(folder: str) -> dict | None:
         return None
     return {"history": history, "analogs": analogs.find_analogs(history),
             "scores": analogs.score_table(analogs.backtest(history))}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_private_prices(tickers: tuple[str, ...]) -> dict[str, pd.Series]:
+    """Full price history for the stress tests. Names stay out of the logs."""
+    return fetch_closes(list(tickers), private=True)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_stress_factors(folder: str, _stocks: pd.Series, stocks_through: str) -> tuple[pd.DataFrame, float] | None:
+    """(daily factor levels, short-term interest rate as a fraction) from the private archive. None if there's no archive."""
+    conn = store.connect_read_only(Path(folder))
+    if conn is None:
+        return None
+    try:
+        bills = store.read_series(conn, "DGS3MO").dropna()
+        return stress_inputs.load_factor_levels(conn, _stocks), float(bills.iloc[-1]) / 100
+    finally:
+        conn.close()
 
 
 @st.cache_data(ttl=86400)
@@ -1491,8 +1512,133 @@ def _analogs_section(view: dict) -> None:
                "independent tests than the forecast count suggests.")
 
 
+def _dollars(v: float) -> str:
+    return "n/a" if pd.isna(v) else _md(f"{'-' if round(v) < 0 else ''}${abs(round(v)):,}")
+
+
+def _stress_section(folder: Path, picks: pd.DataFrame | None) -> None:
+    """Holdings are shown here and go nowhere else, so nothing in this section has an export button."""
+    today = pd.Timestamp.today().normalize()
+    scenarios, replays = stress_inputs.load_scenarios()
+    held = stress_inputs.load_holdings(folder, today)
+    stocks = equity_cycle_series.get("S&P 500")
+    loaded = load_stress_factors(str(folder), stocks, str(stocks.index[-1])) if stocks is not None and not stocks.empty else None
+    weekly = stress.weekly_moves(loaded[0]) if loaded else pd.DataFrame()
+    if len(weekly) < config.STRESS_MIN_WEEKS:
+        st.info("Not enough saved market history for stress tests yet. They need a year of every factor, plus S&P 500 prices from Yahoo.")
+        return
+    levels, rate = loaded
+
+    if held is None:
+        st.info(f"No {stress_inputs.HOLDINGS} found, so this uses a reference basket: {_dollars(stress_inputs.REFERENCE_VALUE)} split equally "
+                "between seven broad funds and Bitcoin. To test your own positions, see SCHEDULE.md.")
+        tickers = tuple(stress_inputs.REFERENCE_BASKET)
+    else:
+        positions, problems = held
+        for problem in problems:
+            st.warning(f"{stress_inputs.HOLDINGS}: {problem}")
+        if not positions:
+            st.info(f"{stress_inputs.HOLDINGS} has no usable rows.")
+            return
+        tickers = tuple(sorted({p.ticker for p in positions if p.kind != "cash"}))
+    closes = stress_inputs.fresh_prices(load_private_prices(tickers), today) if tickers else {}
+    if held is None:
+        positions = stress_inputs.reference_basket(closes)
+        if len(positions) < len(tickers):
+            st.warning("Some of the basket has no current price and is left out.")
+        if not positions:
+            return
+    fits = {t: stress.fit_sensitivity(t, s, weekly) for t, s in closes.items()}
+    result = stress.run_scenarios(positions, closes, fits, levels, weekly, scenarios, replays, rate, today)
+    unpriced = list(result.value.index[result.value.isna()])
+    if unpriced:
+        st.warning(f"Left out of every total, no price from the past week: {_md(', '.join(unpriced))}.")
+    partial = [p for p in result.pnl.index if p not in unpriced and result.pnl.loc[p].isna().any()]
+    if partial:
+        st.warning(f"Left out of some totals, under a year of price history: {_md(', '.join(partial))}. Those cells show n/a.")
+    worth = float(result.value.sum())
+    if len(unpriced) == len(positions):
+        return
+
+    st.caption(f"Positions worth {_dollars(worth)}. Scenarios are assumptions to edit in scenarios.yaml, not forecasts. "
+               f"Factor history: {weekly.index[0]:%b %Y} to {weekly.index[-1]:%b %d, %Y}.")
+    left, right = st.columns(2, gap="large")
+    with left:
+        st.subheader("Gain or Loss by Scenario", anchor=False)
+        if worth > 0:
+            _plot(build_scenario_chart(100 * result.totals / worth), "stress_totals", shade_recessions=False, describe=False)
+            st.caption("Percent of what the positions are worth now, if everything moved at once.")
+        else:
+            st.info("The positions are worth zero or less in total, so there are no percentages to show.")
+    with right:
+        st.subheader("Simulated Results After 13 Weeks", anchor=False)
+        weights = stress.analog_block_weights(weekly, picks) if picks is not None else None
+        runs = {"All history": stress.simulate(positions, closes, fits, weekly, rate, today)}
+        if weights is not None:
+            runs["Similar months"] = stress.simulate(positions, closes, fits, weekly, rate, today, weights)
+        runs = {name: run for name, run in runs.items() if run is not None}
+        if runs:
+            _plot(build_simulation_chart({name: run.percentiles for name, run in runs.items()}), "stress_simulation",
+                  shade_recessions=False, describe=False)
+            st.table(pd.DataFrame({name: {
+                **{f"{q}th percentile": f"{v:+.1f}%" for q, v in run.percentiles.items()},
+                f"Chance of losing over {config.SIM_BIG_LOSS:.0f}%": f"{100 * run.chance_of_big_loss:.0f}%",
+                "Drawn from": f"{run.first:%b %Y} to {run.last:%b %Y}", "Different 4-week blocks": f"{run.blocks:,}",
+            } for name, run in runs.items()}))
+            note = f"{config.SIM_PATHS:,} random paths built from 4-week stretches of actual market moves since 2014, when Bitcoin data starts."
+            if "Similar months" in runs:
+                used = int((picks.index >= weekly.index[0]).sum())
+                note += (f" Only {used} of the {len(picks)} similar months are recent enough to draw from, so that column rests on little "
+                         "evidence.")
+            st.caption(note)
+        else:
+            st.info("These positions can't be simulated: no usable price history, or a total worth zero or less.")
+
+    st.subheader("Gain or Loss by Position", anchor=False)
+    table = result.pnl.copy()
+    table.insert(0, "Worth now", result.value)
+    table.loc["Total"] = [worth, *result.totals]
+    table.index = [_md(str(i)) for i in table.index]
+    st.table(table.map(_dollars))
+    st.table(pd.DataFrame({"Biggest contributors": {
+        name: ", ".join(f"{_md(p)} {_dollars(column[p])}" for p in column.abs().sort_values(ascending=False).index[:3] if round(column[p]))
+        for name, column in ((n, result.pnl[n].dropna()) for n in result.pnl)}}))
+    weak = sorted(t for t, fit in fits.items() if fit is not None and fit.weak)
+    if weak:
+        st.warning(f"Weak fit: {_md(', '.join(weak))}. The market factors explain little of what these do, so their scenario estimates could "
+                   "easily be wrong, even in direction. The dated replays use actual moves where they can.")
+    estimated = {name: [p for p in result.method.index if result.method.loc[p, name] == "estimated"] for name in replays}
+    notes = [f"{name}: {_md(', '.join(who))}" for name, who in estimated.items() if who]
+    st.caption("The dated replays use what each position actually did" + (
+        f", except those that weren't trading then, which are estimated from sensitivities. {'; '.join(notes)}." if notes else "."))
+
+    with st.expander("What each scenario assumes"):
+        units = {c: "%" if stress.FACTORS.get(c, True) else " bp" for c in stress.COLUMNS}
+        st.table(pd.DataFrame({FACTOR_NAMES[c]: {name: f"{result.shocks.loc[c, name]:+.0f}{units[c]}" for name in result.shocks}
+                               for c in stress.COLUMNS}))
+        st.caption("Moves a scenario doesn't state are filled in with what has usually gone with the ones it does. The VIX only affects options.")
+    with st.expander("How sensitive each position is"):
+        rows = {}
+        for t, fit in sorted(fits.items()):
+            if fit is None:
+                rows[_md(t)] = {**{name: "n/a" for name in FACTOR_HEADINGS.values()}, "R²": "n/a", "Fit": "Under a year of history"}
+                continue
+            per = {c: b * (1 if stress.FACTORS[c] else 10) for c, b in zip(stress.FACTORS, fit.beta)}
+            rows[_md(t)] = {**{FACTOR_HEADINGS[c]: f"{round(v, 2) + 0.0:+.2f}%" for c, v in per.items()}, "R²": f"{fit.r2:.2f}",
+                            "Fit": "Is the factor" if fit.direct else "Weak fit" if fit.weak else "OK"}
+        st.table(pd.DataFrame(rows).T)
+        st.caption(f"The usual move in the position for each factor move, holding the others still, over the last {config.STRESS_WEEKS} weeks. R² is "
+                   f"the share of its weekly moves these factors explain. Below {config.STRESS_WEAK_R2:.2f}, don't lean on its scenario results. "
+                   "Options use their underlying's sensitivities and are repriced with Black-Scholes, ignoring dividends and early exercise.")
+
+
+FACTOR_NAMES = {"sp500": "S&P 500", "us2y": "2Y yield", "us10y": "10Y yield", "baa_spread": "Baa spread", "wti": "WTI oil",
+                "dollar": "Dollar", "bitcoin": "Bitcoin", "vix": "VIX"}
+FACTOR_HEADINGS = {c: f"{FACTOR_NAMES[c]} {'+1%' if percent else '+10 bp'}" for c, percent in stress.FACTORS.items()}
+
+
 with tab_scenarios:
-    _macro_view = None
+    _macro_view = _folder = None
     try:
         _folder = store.private_dir("MACRO_DATA_DIR")
         _macro_view = load_macro_state(str(_folder)) if _folder else None
@@ -1521,6 +1667,19 @@ with tab_scenarios:
         else:
             st.info("This tab reads market quotes saved on your own computer. To set it up, set MACRO_DATA_DIR in .env to a "
                     "private folder outside this repo, then run: python scripts/collect.py (see SCHEDULE.md).")
+    if _folder:
+        st.divider()
+        st.header("Stress Tests", anchor=False)
+        try:
+            _found = _macro_view["analogs"] if _macro_view else None
+            _stress_section(_folder, _found.picks if _found else None)
+        except ValueError as e:
+            # Only our own messages about scenarios.yaml are safe to show; anything else could name a holding
+            log.warning("Stress tests failed: ValueError")
+            st.warning(str(e) if str(e).startswith(stress_inputs.SCENARIOS.name) else "The stress tests could not be calculated.")
+        except Exception as e:
+            log.warning("Stress tests failed: %s", type(e).__name__)  # never the message: it could name a holding
+            st.warning("The stress tests could not be calculated. If holdings.csv is open in another program, close it and reload.")
     if _macro_view is not None:
         st.divider()
         st.header("Historical Analogs", anchor=False)
