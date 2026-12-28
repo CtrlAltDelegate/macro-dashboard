@@ -25,6 +25,10 @@ Five tabs, plus a readout strip, optional AI interpretation, Macro Drivers headl
 - **Regimes & Bands** — S&P 500, BTC and oil shaded by Market Risk Level zone (a zone change must hold ~2 weeks, so brief crossings don't flicker), plus the **Rotation Ladder** (z-scored ETH/BTC → BTC/SPY → SPY/GLD → GLD/TLT), or a FRED-only regime chart when Yahoo is unavailable.
   - **Historical Bear Markets (S&P 500 / NASDAQ)** — Algorithmic peak-to-trough drawdown detection (≥20%) over full price history, shown as a descriptive reference (shaded chart + table of past bear markets' depth/duration) alongside the current drawdown from all-time high. Unlike the BTC cycle model, this is **not** a regression or projection — equities lack a halving-equivalent fixed cadence, so past bear markets are shown as-is rather than extrapolated.
 - **Fiscal** — deficit % GDP, debt-to-GDP (held by the public), interest payments % GDP.
+- **Scenarios** — reads a private archive on your own computer (see [SCHEDULE.md](SCHEDULE.md)):
+  - **Macro State** — Expansion, Overheating, Slowdown or Stagflation, from growth and core inflation against all history known at the time. This says what kind of economy it is; the Market Risk Level says how stressed markets are.
+  - **Fed Odds** — odds of each Fed decision from Fed funds futures and Kalshi.
+  - **Historical Analogs** — the 20 past months most like today, what followed, and a backtest of whether that predicts anything.
 
 ## Setup
 

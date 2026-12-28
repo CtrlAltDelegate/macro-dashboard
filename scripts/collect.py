@@ -1,5 +1,5 @@
 """
-Daily collector: save every FRED series in config.py, Fed funds futures prices and Kalshi's Fed quotes to the private
+Daily collector: save every FRED series in config.py, every published version of the revised ones, Fed funds futures prices and Kalshi's Fed quotes to the private
 archive (data/store.py).
 
 FRED keeps only about three years of the ICE spreads and overwrites revised numbers, and market quotes disappear, so what isn't
@@ -25,24 +25,28 @@ import pandas as pd  # noqa: E402
 
 import config  # noqa: E402
 from data import kalshi, store  # noqa: E402
-from data.fred_data import fetch_fred_series  # noqa: E402
+from data.fred_data import fetch_fred_series, fetch_vintages  # noqa: E402
 from data.market_data import fetch_fed_futures  # noqa: E402
 
 RETRY_DELAYS = (2, 8)  # seconds
 
 
-def _fetch(series_id: str):
-    """The series exactly as FRED serves it: full history, gaps left as gaps."""
+def _retry(fetch, *args):
     for delay in (*RETRY_DELAYS, None):
         try:
-            series = fetch_fred_series(series_id)
-            if series.dropna().empty:
-                raise ValueError("FRED returned no data")
-            return series
+            return fetch(*args)
         except Exception:
             if delay is None:
                 raise
             time.sleep(delay)
+
+
+def _full_history(series_id: str) -> pd.Series:
+    """The series exactly as FRED serves it, gaps left as gaps."""
+    series = fetch_fred_series(series_id)
+    if series.dropna().empty:
+        raise ValueError("FRED returned no data")
+    return series
 
 
 def _reason(error: Exception) -> str:
@@ -55,8 +59,19 @@ def collect(conn) -> tuple[int, list[str]]:
     added, failed = 0, []
     for series_id in config.fred_series_ids():
         try:
-            added += store.add_observations(conn, series_id, _fetch(series_id), "fred")
+            added += store.add_observations(conn, series_id, _retry(_full_history, series_id), "fred")
         except Exception as e:  # one bad series doesn't stop the rest
+            failed.append(f"{series_id}: {_reason(e)}")
+    return added, failed
+
+
+def collect_vintages(conn) -> tuple[int, list[str]]:
+    """Every published version of the series that get revised, so the past can be seen as it looked then."""
+    added, failed = 0, []
+    for series_id in config.VINTAGE_SERIES:
+        try:
+            added += store.replace_vintages(conn, series_id, _retry(fetch_vintages, series_id))
+        except Exception as e:
             failed.append(f"{series_id}: {_reason(e)}")
     return added, failed
 
@@ -98,11 +113,11 @@ def collect_kalshi(conn) -> tuple[int, list[str]]:
     return store.add_quotes(conn, "kalshi", quotes, captured_at), failed
 
 
-def run_quotes(conn, job: str, collect_quotes) -> bool:
-    """Run one quote source as its own job, so a failure doesn't touch the others. True if all went well."""
+def run_job(conn, job: str, collect_rows) -> bool:
+    """Run one source as its own job, so a failure doesn't touch the others. True if all went well."""
     run = store.start_job(conn, job)
     try:
-        added, failed = collect_quotes(conn)
+        added, failed = collect_rows(conn)
         status = "partial" if failed else "ok"
         message = "; ".join([f"{added} rows added", *failed[:5]])
     except Exception as e:
@@ -132,7 +147,8 @@ def main() -> int:
         message = "; ".join([f"{added} rows added, {total - len(failed)} of {total} series read", *failed])
         store.finish_job(conn, run, status, message)
         print(f"{status}: {message}")
-        quotes_ok = [run_quotes(conn, "futures", collect_futures), run_quotes(conn, "kalshi", collect_kalshi)]
+        others_ok = [run_job(conn, "futures", collect_futures), run_job(conn, "kalshi", collect_kalshi),
+                     run_job(conn, "vintages", collect_vintages)]
 
         if backup_dir is not None:
             run = store.start_job(conn, "backup")
@@ -143,7 +159,7 @@ def main() -> int:
                 store.finish_job(conn, run, "failed", _reason(e))
                 print(f"Backup failed: {_reason(e)}", file=sys.stderr)
                 return 1
-        return 0 if not failed and all(quotes_ok) else 1
+        return 0 if not failed and all(others_ok) else 1
     finally:
         conn.close()
 

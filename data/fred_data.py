@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
+import requests
 from fredapi import Fred
 
 import config
@@ -37,6 +38,22 @@ def fetch_fred_series(series_id: str, **kwargs) -> pd.Series:
     """Fetch a single FRED series. kwargs passed to fred.get_series (e.g. observation_start)."""
     client = _get_fred_client()
     return client.get_series(series_id, **kwargs)
+
+
+def fetch_vintages(series_id: str) -> pd.DataFrame:
+    """Every value FRED has published for a series, and the dates each one stood. Columns: obs_date, value,
+    realtime_start, realtime_end (ISO dates; 9999-12-31 = still current). Errors can contain the API key: don't log them raw."""
+    response = requests.get("https://api.stlouisfed.org/fred/series/observations", timeout=60, params={
+        "series_id": series_id, "api_key": config.FRED_API_KEY, "file_type": "json",
+        "realtime_start": "1776-07-04", "realtime_end": "9999-12-31", "limit": 100_000})
+    response.raise_for_status()
+    body = response.json()
+    rows = body.get("observations") or []
+    if not rows or len(rows) < int(body.get("count", 0)):
+        raise ValueError(f"FRED returned {len(rows)} of {body.get('count')} vintage rows")
+    df = pd.DataFrame(rows).rename(columns={"date": "obs_date"})
+    df["value"] = pd.to_numeric(df["value"], errors="coerce")  # "." = no value
+    return df[["obs_date", "value", "realtime_start", "realtime_end"]]
 
 
 def _fetch_or_empty(client: Fred, series_id: str, observation_start: str | None) -> pd.Series:

@@ -31,6 +31,11 @@ FRED_SERIES = {
     "BAA10Y": ("B", lambda n: 2.0 + 0.6 * np.cos(np.arange(n) / 120)),
     "DPRIME": ("B", lambda n: np.full(n, 7.25)),
     "DFF": ("D", lambda n: np.full(n, 4.14)),
+    "PCEPILFE": ("MS", lambda n: 90 * 1.025 ** (np.arange(n) / 12)),
+    "GS10": ("MS", lambda n: 3 + np.sin(np.arange(n) / 30)),
+    "TB3MS": ("MS", lambda n: 2 + 1.5 * np.sin(np.arange(n) / 35)),
+    "BAA": ("MS", lambda n: 5 + np.sin(np.arange(n) / 25)),
+    "WTISPLC": ("MS", lambda n: 70 + 15 * np.sin(np.arange(n) / 11)),
     "DFEDTARL": ("D", lambda n: np.full(n, 4.0)),
     "DFEDTARU": ("D", lambda n: np.full(n, 4.25)),
     "BAMLC0A0CM": ("B", lambda n: 1.1 + 0.2 * np.cos(np.arange(n) / 120)),
@@ -139,3 +144,30 @@ def kalshi_markets(series: str, upper: float = 4.25) -> list[dict]:
              "rules_primary": "If the upper bound of the target federal funds rate published on the Federal Reserve's official website is "
                               f"greater than {level:.2f}% following the Federal Reserve's {d:%b} {d.day}, {d.year} meeting, then the market resolves to Yes."}
             for d in decisions for level, p in above.items()]
+
+
+def fake_vintages(series_id: str) -> pd.DataFrame:
+    """Two published versions of three months: February was revised in April."""
+    return pd.DataFrame([("2026-01-01", 1.0, "2026-02-10", "9999-12-31"), ("2026-02-01", 2.0, "2026-03-10", "2026-04-09"),
+                         ("2026-02-01", 2.5, "2026-04-10", "9999-12-31"), ("2026-03-01", 3.0, "2026-04-10", "9999-12-31")],
+                        columns=["obs_date", "value", "realtime_start", "realtime_end"])
+
+
+def macro_inputs(end: pd.Timestamp, seed: int = 0) -> dict[str, pd.Series]:
+    """Every macro state input since 1967, with slow swings and noise."""
+    rng, months = np.random.default_rng(seed), pd.date_range("1967-01-01", end, freq="MS")
+    weeks = pd.date_range("1967-01-07", end, freq="W-SAT")
+    n, w = np.arange(len(months)), np.arange(len(weeks)) / 4.345
+
+    def wave(t, period, size, shift=0.0):
+        return size * np.sin(2 * np.pi * (t + shift) / period) + rng.normal(0, size / 20, len(t))
+
+    def level(growth):
+        return 100 * np.exp(np.cumsum(growth) / 1200)
+
+    values = {
+        "UNRATE": 6 + wave(n, 95, 2), "PERMIT": 1400 + wave(n, 95, 400, 48), "CPILFESL": level(4 + wave(n, 130, 3)),
+        "CPIAUCSL": level(4 + wave(n, 130, 3.5)), "FEDFUNDS": 5 + wave(n, 130, 3, -10), "GS10": 6 + wave(n, 200, 2),
+        "TB3MS": 4.5 + wave(n, 130, 2.5, -10), "BAA": 8.2 + wave(n, 200, 2) + wave(n, 95, 0.5), "WTISPLC": 50 + wave(n, 60, 20),
+    }
+    return {**{sid: pd.Series(v, index=months) for sid, v in values.items()}, "ICSA": pd.Series(350_000 + wave(w, 95, 80_000), index=weeks)}

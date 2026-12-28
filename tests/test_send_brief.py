@@ -188,6 +188,16 @@ def test_private_watchlist_reaches_email_but_not_logs_or_state(offline, monkeypa
     assert config.watchlist() == {"BTC-USD": "Bitcoin", "ETH-USD": "Ethereum", "ZZPRIV": "Secret Co", "ABC": "ABC"}
     monkeypatch.setenv("SMTP_USER", "a@example.com")
     monkeypatch.setenv("BRIEF_TO", "b@example.com")
+    import data
+    usual = data.fetch_closes
+
+    def jump(tickers, *args, **kwargs):  # only unusual moves are named, so make sure there is one whatever the date
+        prices = usual(tickers, *args, **kwargs)
+        if "ZZPRIV" in prices:
+            prices["ZZPRIV"].iloc[-1] *= 1.2
+        return prices
+
+    monkeypatch.setattr(data, "fetch_closes", jump)
     sent = []
     monkeypatch.setattr(send_brief, "send", sent.append)
     assert send_brief.main(["--no-pdf", "--to", "b@example.com"]) == 0
