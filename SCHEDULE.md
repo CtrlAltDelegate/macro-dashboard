@@ -139,3 +139,28 @@ other Yahoo prices are archived.
 
 FRED series, futures, Kalshi, vintages and backups are each recorded in the `job_runs` table: `ok`, `partial` (some series failed) or `failed`. The archive is for
 personal use on this machine; ICE's terms do not allow republishing its data, so never commit or share it.
+
+## Your positions for the stress tests (optional)
+
+The Scenarios tab stress-tests a reference basket until you add your own positions. To do that, create `holdings.csv` in your
+`MACRO_DATA_DIR` folder, **never in this public repo**. These positions are made up:
+
+```
+ticker,type,quantity,multiplier,right,strike,expiry,implied_vol
+KO,stock,100,,,,,
+VTI,etf,40,,,,,
+BTC,crypto,0.1,,,,,
+SPY,option,2,100,put,600,2027-06-18,0.22
+,cash,10000,,,,,
+```
+
+- `type` is stock, etf, crypto, option or cash. `ticker` is the Yahoo Finance symbol; for an option, the stock or fund it is on.
+- `quantity` is shares, coins, contracts, or dollars of cash. Use a negative number for a short position.
+- The last five columns are for options. `implied_vol` is a decimal, so 0.22 means 22%; your broker shows it. `multiplier` is 100 if left blank.
+- Reload the dashboard after saving. Rows it can't use are listed by row number.
+
+Positions appear only in the Stress Tests section. They are never sent to the AI, or put in the PDF, chart images, the emailed brief or logs. Ticker
+symbols, but not quantities, are sent to Yahoo Finance to look up prices. Other devices on your network can usually open a running dashboard, so
+to keep it to this computer, start it with `streamlit run app.py --server.address localhost`.
+
+The scenarios are in [scenarios.yaml](scenarios.yaml). That file is public, so keep positions out of it.

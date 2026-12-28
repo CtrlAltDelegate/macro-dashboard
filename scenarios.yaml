@@ -1,0 +1,17 @@
+# Stress scenarios for the Scenarios tab. These are assumptions to edit, not forecasts.
+#
+# sp500 and wti are percent moves; us2y, us10y and baa_spread are basis points. You can also set dollar and bitcoin
+# (percent). Anything left out, or set to auto, is filled with the move that has usually gone with the ones you state.
+scenarios:
+  Oil spike, Fed holds:  {sp500: -8,  us2y: 15,   us10y: 35,  baa_spread: 30,  wti: 40}
+  Hawkish surprise:      {sp500: -7,  us2y: 50,   us10y: 25,  baa_spread: 25,  wti: auto}
+  Growth scare:          {sp500: -15, us2y: -75,  us10y: -50, baa_spread: 100, wti: -20}
+  Credit event:          {sp500: -25, us2y: -100, us10y: -60, baa_spread: 250, wti: -30}
+  Long-bond selloff:     {sp500: -10, us2y: 10,   us10y: 75,  baa_spread: 40,  wti: auto}
+  Disinflation rally:    {sp500: 10,  us2y: -40,  us10y: -40, baa_spread: -20, wti: -15}
+
+# Actual market moves between two dates
+replays:
+  2008 crash:      {start: 2008-09-12, end: 2008-11-20}
+  2020 COVID crash: {start: 2020-02-19, end: 2020-03-23}
+  2022 rate shock: {start: 2022-01-03, end: 2022-10-12}

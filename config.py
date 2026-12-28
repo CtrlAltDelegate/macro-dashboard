@@ -196,6 +196,17 @@ ANALOG_COUNT = 20
 ANALOG_MIN_GAP = 6    # months between picks
 ANALOG_EXCLUDE = 12   # latest months left out, since what followed them isn't complete
 
+# Stress tests (Scenarios tab); the scenarios themselves are in scenarios.yaml
+STRESS_WEEKS = 156       # history used for sensitivities
+STRESS_MIN_WEEKS = 52
+STRESS_RIDGE = 0.01      # light: steadies the estimates, since the factors move together
+STRESS_WEAK_R2 = 0.30
+SIM_WEEKS = 13
+SIM_PATHS = 10_000
+SIM_BLOCK_WEEKS = 4
+SIM_SEED = 20270101
+SIM_BIG_LOSS = 10.0      # percent
+
 # Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
 BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
 
