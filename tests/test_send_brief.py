@@ -98,6 +98,7 @@ def test_rule_based_lead_is_labeled():
 def offline(fake_fred, no_ai, monkeypatch, tmp_path):
     """gather() with synthetic FRED and Yahoo data, no headlines, and its own cache and exports folders."""
     import data
+    import fakes
     import news
     idx = pd.bdate_range("2024-01-01", pd.Timestamp.today().normalize())
 
@@ -106,6 +107,7 @@ def offline(fake_fred, no_ai, monkeypatch, tmp_path):
 
     monkeypatch.setattr(data, "fetch_closes", closes)
     monkeypatch.setattr(data, "fetch_profiles", lambda tickers: {})
+    monkeypatch.setattr(data, "fetch_fed_projections", fakes.fed_projections)
     monkeypatch.setattr(data, "fetch_fed_path", lambda day, months_ahead=12: ("Dec 2027", closes(["ZQ"])["ZQ"] / 25))
     monkeypatch.setattr(news, "fetch_recent_macro_news", lambda **k: [])
     monkeypatch.setattr(send_brief.fred_data, "RETRY_DELAYS", ())   # main() changes it; this restores it

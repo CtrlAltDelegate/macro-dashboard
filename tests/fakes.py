@@ -97,6 +97,14 @@ def market_ratios(start: str | None = None) -> pd.DataFrame:
     return df[df.index >= pd.Timestamp(start)] if start else df
 
 
+def fed_projections() -> dict[str, pd.DataFrame]:
+    """Fed officials' median projections, published long ago and never changed."""
+    def table(value: float) -> pd.DataFrame:
+        return pd.DataFrame([{"obs_date": f"{END.year + i}-01-01", "value": value, "realtime_start": "2020-01-01",
+                              "realtime_end": "9999-12-31"} for i in range(3)])
+    return {"RATE": table(4.6), "CORE_INFLATION": table(2.7), "UNEMPLOYMENT": table(4.2)}
+
+
 def index_history(ticker: str, period: str = "max", interval: str = "1d") -> pd.Series:
     """Long daily index history with two >=20% bear markets (for the equity bear-market reference)."""
     idx = pd.bdate_range("1990-01-02", END)

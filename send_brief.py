@@ -34,11 +34,12 @@ import pandas as pd
 import config
 from data import fred_data
 from brief_content import (FED_PATH_LABEL, already_sent, borrowing_line, build_watchlist, edition_date, fallback_lead, is_fund,
-                           load_last_edition, missing_line, missing_readings, previous_brief_day, rate_outlook, save_edition, split_readings,
+                           last_decision_line, load_last_edition, missing_line, missing_readings, previous_brief_day, projection_lines, rate_outlook, save_edition, split_readings,
                            watchlist_quiet_line)
 from models import (SCORE_BASIS, SCORE_YEARS, Signal, collect_signals, compute_risk_model, compute_risk_thermostat,
                     risk_zone, warmup_start, yoy_fetch_start)
 from models.macro_risk import PILLARS
+from models.market_areas import AVERAGE_STOCK, INDEX, areas_text, find_areas, last_close
 
 SUBJECT_TAG = "[Macro Brief]"
 SCORE_NOTE = (f"Macro Risk ranks today's combined risk reading against the last {SCORE_YEARS} years (0 = lowest "
@@ -104,7 +105,7 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
     from data import (fetch_valuation_data, fetch_macro_risk_data, fetch_yield_curve_data,
                       fetch_liquidity_data, fetch_model_input_series, fetch_recession_periods,
                       fetch_rotation_ladder_data, fetch_brief_series, fetch_closes, fetch_fed_path,
-                      fetch_profiles)
+                      fetch_profiles, fetch_fed_projections)
     from ai_summary import generate_brief_interpretation
 
     if not config.FRED_API_KEY:
@@ -121,6 +122,9 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
     prices_from = (day - pd.DateOffset(years=2)).date().isoformat()
     markets = fetch_closes(list(config.BRIEF_MARKETS), prices_from)
     fed_path = fetch_fed_path(day)
+    areas = find_areas(fetch_closes([INDEX, AVERAGE_STOCK, *config.MARKET_AREAS], (day - pd.DateOffset(years=11)).date().isoformat()),
+                       last_close(pd.Timestamp.now(tz="UTC")), day)
+    projections = fetch_fed_projections()
     names = config.watchlist()
     prices = fetch_closes(list(names), prices_from, private=True)
     profiles = fetch_profiles(list(names))
@@ -142,6 +146,12 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
                         model_inputs=model_inputs, thermo=thermo),
         extra, markets, fed_path)
     missing = missing_readings(signals)
+    target = [extra.get(sid, pd.Series(dtype=float)) for sid in ("DFEDTARL", "DFEDTARU")]
+    decided = last_decision_line(*target, day)
+    expected = projection_lines(projections, extra.get("FEDTARMDLR", pd.Series(dtype=float)), *target, day)
+    missing += [name for name, loaded in (("Strengths and weaknesses", areas), ("Fed's latest decision", decided),
+                                          ("Fed officials' projections", expected)) if not loaded]
+    strengths, fed_plans = areas_text(areas) if areas else "", "\n".join(x for x in (decided, *expected) if x)
     readings = split_readings(signals, since, last["readings"] if last else None)
     watch = build_watchlist(prices, names, since, kinds)
     path_now = _last(fed_path[1])
@@ -168,6 +178,7 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
             "no_new_data": [{"signal": r["signal"], "last_reading": f"{r['now']}, dated {r['as_of']}"}
                             for r in readings["stale"] + readings["background"]],
             "could_not_load": missing,
+            "strengths_and_weaknesses": strengths, "fed_plans": fed_plans,
             "rate_outlook": outlook, "watchlist": {k: watch[k] for k in ("flagged", "funds", "also")},
         }, headlines, day.date().isoformat())
         ai_error = ai.get("_error") if ai else None
@@ -185,6 +196,8 @@ def gather(lookback: str = "5y", *, with_pdf: bool = True, day: pd.Timestamp | N
         "stale": readings["stale"],
         "missing": missing,
         "watchlist": watch,
+        "strengths": strengths,
+        "fed_plans": fed_plans,
         "rates": " ".join(x for x in (outlook, borrowing_line(_last(extra.get("DPRIME")))) if x),
         "headlines": headlines,
         "lead": lead,
@@ -276,6 +289,9 @@ def lead_sections(brief: dict) -> list[tuple[str, str]]:
                for key, title in LEAD_SECTIONS if brief["lead"].get(key)]
         if not brief["lead_is_ai"]:
             out.append(("Note", "The AI interpretation was unavailable, so the lines above are rule-based."))
+    for title, key in (("Strengths and weaknesses", "strengths"), ("What the Fed plans", "fed_plans")):
+        if brief.get(key):
+            out.append((title, brief[key]))
     if brief["rates"]:
         out.append(("Rates and borrowing", brief["rates"]))
     if brief.get("missing"):

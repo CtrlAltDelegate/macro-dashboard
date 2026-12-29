@@ -81,7 +81,7 @@ Edit the task in Task Scheduler → **Triggers** → change days or time. To use
 `.github/workflows/brief.yml` runs `send_brief.py` in the cloud every Mon/Wed/Fri. GitHub's own schedule runs hours
 late, so for 5 AM Eastern something else has to start it (step 4 below); GitHub's schedule is the backup. An edition is
 sent only once, whichever starts first. The email body holds the whole brief as text: interpretation
-first, then the watchlist, what moved since the previous edition, and headlines. The PDF with charts is attached.
+first, then the strongest and weakest parts of the stock market and what the Fed says it plans, the watchlist, what moved since the previous edition, and headlines. The PDF with charts is attached.
 Each edition records what it reported (in the GitHub Actions cache), so the next one shows only what is new; if that
 record is missing, typical release delays are used instead. Readings that could not be downloaded are named under
 "Missing data"; if FRED is down entirely, no email goes out and the run fails.

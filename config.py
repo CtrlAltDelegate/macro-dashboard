@@ -169,6 +169,9 @@ FRED_BRIEF = {
     "DFII10": "DFII10",          # 10-Year TIPS (real) yield
     "DPRIME": "DPRIME",          # Bank prime loan rate
     "DFF": "DFF",                # Effective Fed funds rate
+    "DFEDTARL": "DFEDTARL",      # Fed's target range, bottom
+    "DFEDTARU": "DFEDTARU",      # ...and top
+    "FEDTARMDLR": "FEDTARMDLR",  # Fed officials' longer-run rate, dated the day each set of projections came out
     "DCOILWTICO": "DCOILWTICO",  # WTI spot (fallback when Yahoo futures are unavailable)
 }
 # The Fed's target range (Scenarios tab)
@@ -227,6 +230,16 @@ SIM_BIG_LOSS = 10.0      # percent
 
 # Emailed brief only: market prices from Yahoo Finance (ticker: signal label)
 BRIEF_MARKETS = {"DX-Y.NYB": "Dollar Index (DXY)", "CL=F": "Oil (WTI)", "GC=F": "Gold"}
+
+# Emailed brief's "Strengths and weaknesses": US funds (all public) standing in for each part of the market
+MARKET_AREAS = {
+    "XLK": "Technology", "XLF": "Financials", "XLE": "Energy", "XLV": "Health care", "XLI": "Industrials",
+    "XLP": "Consumer staples", "XLY": "Consumer discretionary", "XLU": "Utilities", "XLB": "Materials",
+    "XLRE": "Real estate", "XLC": "Communications", "SMH": "Semiconductors", "KRE": "Regional banks",
+    "XHB": "Homebuilders", "IYT": "Transportation", "IWM": "Small companies", "EFA": "Foreign stocks",
+}
+# Emailed brief only: Fed officials' median projections for the end of each year
+FED_PROJECTIONS = {"RATE": "FEDTARMD", "CORE_INFLATION": "JCXFEMD", "UNEMPLOYMENT": "UNRATEMD"}
 
 # Expected unit and plausible range of every FRED series, in FRED's own units and signs (checked in models/units.py).
 # Wide on purpose: each covers the series' full history with room to spare, so only a wrong scale trips it.
