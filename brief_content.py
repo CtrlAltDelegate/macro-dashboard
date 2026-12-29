@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 import config
+from data.fomc import decision_table, scheduled_decisions
 from models import SCORE_BASIS, Signal, SignalChange, signal_changes
 from models.signals import compute_delta, format_delta, typical_move
 
@@ -296,6 +297,80 @@ def rate_outlook(path: tuple[str, float] | None, fed_now: float | None) -> str:
     view = "about where it is now" if abs(gap) < 0.125 else \
         f"about {abs(gap):.2f} points {'higher, so markets expect hikes' if gap > 0 else 'lower, so markets expect cuts'}"
     return f"Futures price the Fed funds rate at {path[1]:.2f}% in {path[0]} vs. {fed_now:.2f}% today: {view}."
+
+
+def _day(d: pd.Timestamp) -> str:
+    return f"{d:%b} {d.day}"
+
+
+def _standing(versions: pd.DataFrame | None, on: pd.Timestamp) -> dict[int, float]:
+    """{year: projection} as it stood on a date."""
+    if versions is None or versions.empty:
+        return {}
+    when = on.date().isoformat()
+    v = versions[(versions["realtime_start"] <= when) & (versions["realtime_end"] >= when)].dropna(subset="value")
+    v = v[v["value"].between(0, 15)]
+    return {int(d[:4]): float(x) for d, x in zip(v["obs_date"], v["value"])}
+
+
+def _moves(change: float) -> str:
+    """A change in the rate as quarter-point moves."""
+    n = round(abs(change) / 0.25)
+    if not n:
+        return "little change"
+    count = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}.get(n, str(n))
+    return f"about {count} quarter-point {'hike' if change > 0 else 'cut'}{'' if n == 1 else 's'}"
+
+
+def last_decision_line(lower: pd.Series, upper: pd.Series, day: pd.Timestamp) -> str:
+    """What the Fed did last and when it decides next. Empty if the target range didn't load."""
+    if lower.empty or upper.empty:
+        return ""
+    done = decision_table(lower, upper)
+    last = done[done["decision_date"] < day].iloc[-1]
+    change = last["target_upper_after"] - last["target_upper_before"]
+    did = "held its target rate at" if change == 0 else f"{'raised' if change > 0 else 'cut'} its target rate by {abs(change):.2f} points to"
+    line = f"Latest decision ({_day(last['decision_date'])}): the Fed {did} {last['target_lower_after']:.2f}% to {last['target_upper_after']:.2f}%."
+    dates = scheduled_decisions()
+    waiting = dates[(dates > last["decision_date"]) & (dates < day)]
+    if len(waiting):
+        line += f" The result of its {_day(waiting[-1])} meeting is not in the data yet."
+    ahead = dates[dates >= day]
+    return line + (f" Next decision: {_day(ahead[0])}." if len(ahead) else "")
+
+
+def projection_lines(projections: dict[str, pd.DataFrame], longer_run: pd.Series, lower: pd.Series, upper: pd.Series,
+                     day: pd.Timestamp) -> list[str]:
+    """Where Fed officials themselves expect the rate to go. Empty unless every number needed for that loaded."""
+    longer_run = longer_run[longer_run.index <= day]
+    if longer_run.empty or lower.empty or upper.empty:
+        return []
+    released = longer_run.index[-1]
+    rate = _standing(projections.get("RATE"), day)
+    this_year = any(d.year == day.year for d in scheduled_decisions() if d >= day)
+    years = [y for y in sorted(rate) if y > day.year or (y == day.year and this_year)][:2]
+    if not years:
+        return []
+    now = (lower.iloc[-1] + upper.iloc[-1]) / 2
+    path = " and ".join(f"{rate[y]:.1f}% at the end of {y}" for y in years)
+    steps = [f"{_moves(rate[y] - before)} {'by the end of' if y == day.year else 'in'} {y}"
+             for y, before in zip(years, (now, *(rate[y] for y in years)))]
+    lines = [f"What officials expect ({_day(released)} projections, middle estimate): a rate of {path}, and {longer_run.iloc[-1]:.1f}% in the "
+             f"longer run, compared with about {now:.1f}% today. That is {', then '.join(steps)}."]
+    first, earlier = years[0], _standing(projections.get("RATE"), released - pd.Timedelta(days=1))
+    if first in earlier:
+        change = rate[first] - earlier[first]
+        lines.append(f"Change of plan: their estimate for {first} " + ("is the same as last time." if abs(change) < 0.05 else
+                     f"went {'up' if change > 0 else 'down'} from {earlier[first]:.1f}% to {rate[first]:.1f}%."))
+    parts = []
+    core, jobs = _standing(projections.get("CORE_INFLATION"), day).get(first), _standing(projections.get("UNEMPLOYMENT"), day).get(first)
+    if core is not None:
+        parts.append(f"core inflation of {core:.1f}% (the goal for inflation is 2%)")
+    if jobs is not None:
+        parts.append(f"unemployment of {jobs:.1f}%")
+    if parts:
+        lines.append(f"What they expect for the economy in late {first}: {' and '.join(parts)}.")
+    return lines + ["These are officials' own estimates, not promises, and they change every few months."]
 
 
 def borrowing_line(prime: float | None) -> str:

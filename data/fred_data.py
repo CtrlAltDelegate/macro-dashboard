@@ -117,6 +117,23 @@ def fetch_brief_series(observation_start: str | None = None) -> dict[str, pd.Ser
     return {sid: df[sid].dropna() if sid in df.columns else _empty() for sid in config.FRED_BRIEF}
 
 
+def fetch_fed_projections() -> dict[str, pd.DataFrame]:
+    """Every published version of the Fed officials' median projections (config.FED_PROJECTIONS), one row per year projected and
+    version. Any that fail are left out."""
+    out = {}
+    for name, series_id in config.FED_PROJECTIONS.items():
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                out[name] = fetch_vintages(series_id)
+                break
+            except Exception as e:
+                if delay is None:
+                    log.warning("FRED series %s failed: %s", series_id, type(e).__name__)  # the message can hold the API key
+                else:
+                    time.sleep(delay)
+    return out
+
+
 def fetch_oil_data(observation_start: str | None = None) -> pd.DataFrame:
     """Fetch WTI spot oil (DCOILWTICO) for Markets tab."""
     s = _fetch_single(config.FRED_OIL, observation_start)

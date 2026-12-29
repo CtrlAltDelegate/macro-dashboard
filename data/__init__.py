@@ -6,6 +6,7 @@ from .fred_data import (
     fetch_liquidity_data,
     fetch_oil_data,
     fetch_brief_series,
+    fetch_fed_projections,
     fetch_bitcoin_fred,
     fetch_real_yield_data,
     fetch_fiscal_data,
@@ -27,6 +28,7 @@ from .market_data import (
 
 __all__ = [
     "fetch_brief_series",
+    "fetch_fed_projections",
     "fetch_closes",
     "fetch_profiles",
     "fetch_fed_path",
