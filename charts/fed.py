@@ -10,7 +10,7 @@ from .theme import BACKGROUND, GRID, apply_theme
 
 # Cuts blue, hikes red, hold gray; the bigger move is the stronger color
 OUTCOME_COLORS = dict(zip(OUTCOMES, ("#3987e5", "#1f5597", "#484f58", "#a03a3a", "#e66767")))
-SOURCE_COLORS = {"Futures": "#3987e5", "Kalshi": "#c98500"}
+SOURCE_COLORS = {"Futures": "#3987e5", "Kalshi": "#c98500", "Model": "#199e70"}
 
 
 def build_fed_odds_chart(odds: dict[pd.Timestamp, dict[str, dict]]) -> go.Figure | None:

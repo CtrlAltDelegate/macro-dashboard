@@ -7,7 +7,7 @@ import pandas as pd
 
 import config
 
-from .fed_odds import OUTCOMES, futures_odds, kalshi_odds, ladder_odds, sources_disagree
+from .fed_odds import OUTCOMES, decision_quotes, futures_odds, kalshi_odds, ladder_odds, sources_disagree
 
 FUTURES, KALSHI, LADDER = "Futures", "Kalshi", "Kalshi rate levels"
 
@@ -17,6 +17,7 @@ class FedOdds:
     odds: dict[pd.Timestamp, dict[str, dict]] = field(default_factory=dict)   # {decision: {source: odds}}
     history: dict[str, dict[pd.Timestamp, pd.DataFrame]] = field(default_factory=dict)  # {source: {day: odds}}
     notes: list[str] = field(default_factory=list)                            # what is missing, and why
+    quotes: dict[pd.Timestamp, dict[str, tuple]] = field(default_factory=dict)  # {decision: {outcome: Kalshi (yes bid, yes ask)}}
     futures_date: pd.Timestamp | None = None
     kalshi_time: pd.Timestamp | None = None
 
@@ -62,6 +63,9 @@ def build_fed_view(closes: pd.DataFrame, actual: pd.Series, upper: pd.Series, ca
         return view
     current = view.history[KALSHI][day]
     _add(view, KALSHI, current[current.index.isin(decisions) & (current.index >= today)])
+    for r in decision_quotes(latest).itertuples():
+        if r.decision in view.odds and KALSHI in view.odds[r.decision]:
+            view.quotes.setdefault(r.decision, {})[r.outcome] = (r.bid, r.ask)
     for decision, reason in problems.items():
         if decision in decisions:
             view.notes.append(f"Kalshi: {decision:%b %d, %Y} left out ({reason}).")

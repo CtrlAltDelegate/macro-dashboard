@@ -16,10 +16,11 @@ import config
 from . import store
 
 # Days from the end of the period to the usual release, rounded up. Used only where there is no vintage.
-RELEASE_DELAY = {"UNRATE": 10, "CPIAUCSL": 20, "CPILFESL": 20, "PCEPILFE": 35, "GDPC1": 35, "PERMIT": 25, "ICSA": 6}
+RELEASE_DELAY = {"UNRATE": 10, "CPIAUCSL": 20, "CPILFESL": 20, "PCEPILFE": 35, "GDPC1": 35, "PERMIT": 25, "ICSA": 6,
+                 "NROU": 60}
 # FRED dates monthly averages on the 1st, but the average isn't known until the month is over
 MONTHLY_AVERAGES = ("FEDFUNDS", "GS10", "TB3MS", "BAA", "WTISPLC")
-_PERIOD_END = {"GDPC1": pd.offsets.QuarterEnd(0), "ICSA": pd.Timedelta(0)}  # claims are dated by the week's last day
+_PERIOD_END = {"GDPC1": pd.offsets.QuarterEnd(0), "NROU": pd.offsets.QuarterEnd(0), "ICSA": pd.Timedelta(0)}  # claims are dated by the week's last day
 
 
 class PointInTime:
@@ -41,6 +42,9 @@ class PointInTime:
             else:
                 known = s.index + pd.offsets.BDay(1)
             self._known[sid] = (s.index.to_numpy(), s.to_numpy(dtype=float), known.to_numpy())
+
+    def has(self, series_id: str) -> bool:
+        return series_id in self._known and len(self._known[series_id][0]) > 0
 
     def is_approximate(self, series_id: str, date: pd.Timestamp) -> bool:
         """True if a revised series has no vintage yet on that date."""

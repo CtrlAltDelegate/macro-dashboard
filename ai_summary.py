@@ -10,6 +10,8 @@ from datetime import date
 from typing import Any
 
 import config
+from models.number_check import unsupported_numbers
+from models.scenario_facts import fallback_text
 
 # Model: Claude Opus 5.5 — the interpretation is judgment-heavy (connecting a dozen signals with headlines),
 # and the result is cached per report date + signal set, so it runs only a few times a day (~2-3 cents a call).
@@ -36,6 +38,9 @@ BRIEF_FIELDS = (
     "what_changed", "what_it_means", "what_did_not_change", "what_to_watch",
     "drivers_paragraph", "headlines_used", "asset_implications",
 )
+
+# The Scenarios tab's explanation: its own request, so its numbers can be checked and retried without redoing the rest
+SCENARIO_FIELDS = ("scenario_read",)
 
 
 def _schema(fields: tuple[str, ...]) -> dict[str, Any]:
@@ -258,6 +263,37 @@ Respond with JSON containing these fields:
   "asset_implications": "1-3 sentences on what conditions mean for broad asset classes and for any 'flagged' watchlist price. General interpretation, not investment advice; do not tell the reader to buy or sell. Max 70 words."
 }}"""
     return _generate(prompt, BRIEF_FIELDS, report_date, _cache_key(readings, news_items), force_refresh)
+
+
+def generate_scenario_read(facts: dict[str, Any], report_date: str | None = None) -> tuple[str, bool]:
+    """(explanation of the Scenarios tab, True if the AI wrote it). Every number in the AI's text must be in `facts`; if one isn't, it gets
+    one more try, then text written by rule is used. `facts` comes from models.scenario_facts and never includes the owner's own positions."""
+    prompt = f"""You are a calm macro research assistant explaining a dashboard page to its owner. Based ONLY on the data below, explain in plain English (10th-grade level) what the numbers mean together. No hype, no dramatic certainty.
+
+DATA:
+{json.dumps(facts, indent=0)}
+
+RULES:
+- Use only numbers that appear in the data, written as digits. You may round them. Do not add, subtract, average or combine them, and do not give any new probability, in digits or in words.
+- Name the single biggest uncertainty.
+- Do not tell the reader to buy, sell, hedge or change any position. Anything in "gaps" is a tracking experiment: if you mention it, say it is unproven.
+- The basket is a made-up reference mix, not the reader's own positions. Scenarios are assumptions, not forecasts.
+- If "beat_simple_rules_in_backtest" is false for some odds, or the model did not beat every simple rule, do not lean on them.
+
+Respond with JSON: {{"scenario_read": "One or two short paragraphs, max 150 words, no headings or lists."}}"""
+    note = ""
+    for _ in range(2):
+        asked = prompt + note
+        key = hashlib.sha256(asked.encode()).hexdigest()[:16]
+        reply = _generate(asked, SCENARIO_FIELDS, report_date, key, False) or {}
+        text = reply.get("scenario_read", "")
+        if not text:
+            break
+        wrong = unsupported_numbers(text.replace("S&P 500", "stocks"), facts)
+        if not wrong:
+            return text, True
+        note = f"\n\nAn earlier answer used figures that are not in the data: {', '.join(wrong)}. Write it again without them."
+    return fallback_text(facts), False
 
 
 def _news_text(news_items: list[dict[str, str]]) -> str:

@@ -1,6 +1,6 @@
 """
-Daily collector: save every FRED series in config.py, every published version of the revised ones, Fed funds futures prices and Kalshi's Fed quotes to the private
-archive (data/store.py).
+Daily collector: save every FRED series in config.py, every published version of the revised ones, Fed funds futures prices, the S&P 500 and Kalshi's Fed quotes to the private
+archive (data/store.py). Then save the day's Fed forecasts, if any are due, and score past ones.
 
 FRED keeps only about three years of the ICE spreads and overwrites revised numbers, and market quotes disappear, so what isn't
 saved is lost. Safe to run twice: only new dates and changed values are added, plus one more set of Kalshi quotes. Needs FRED_API_KEY and MACRO_DATA_DIR (.env);
@@ -11,6 +11,7 @@ MACRO_BACKUP_DIR is optional. The archive is for personal use on this machine: I
 from __future__ import annotations
 
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,9 +25,13 @@ load_dotenv()
 import pandas as pd  # noqa: E402
 
 import config  # noqa: E402
-from data import kalshi, store  # noqa: E402
+from data import fed_inputs, kalshi, store  # noqa: E402
+from data.fomc import scheduled_decisions  # noqa: E402
 from data.fred_data import fetch_fred_series, fetch_vintages  # noqa: E402
-from data.market_data import fetch_fed_futures  # noqa: E402
+from data.market_data import fetch_fed_futures, fetch_index_history  # noqa: E402
+from models import fed_model  # noqa: E402
+from models.fed_odds import OUTCOMES  # noqa: E402
+from models.fed_view import FUTURES, KALSHI  # noqa: E402
 
 RETRY_DELAYS = (2, 8)  # seconds
 
@@ -113,6 +118,82 @@ def collect_kalshi(conn) -> tuple[int, list[str]]:
     return store.add_quotes(conn, "kalshi", quotes, captured_at), failed
 
 
+def collect_stocks(conn) -> tuple[int, list[str]]:
+    """S&P 500 daily closes for the Fed model. Today's is left for tomorrow, since the market may still be open."""
+    s = fetch_index_history(config.STOCKS).dropna()
+    s = s[(s.index >= config.STOCKS_START) & (s.index < pd.Timestamp.today().normalize())].round(2)
+    if s.empty or not s.between(100, 100_000).all():
+        raise ValueError("Yahoo returned no usable S&P 500 history")
+    return store.add_observations(conn, config.STOCKS, s, "yahoo"), []
+
+
+def _code_version() -> str:
+    """The commit this code is from, marked if files were changed since."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=config.PROJECT_ROOT, capture_output=True, text=True, timeout=30, check=True,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+
+    try:
+        return git("rev-parse", "HEAD") + ("-modified" if git("status", "--porcelain", "--untracked-files=no") else "")
+    except Exception:
+        return "unknown"
+
+
+FORECASTERS = (fed_model.MODEL, fed_model.BENCHMARK, FUTURES, KALSHI)
+
+
+def _todays_odds(conn, decision: pd.Timestamp, now: pd.Timestamp) -> dict[str, dict]:
+    """{forecaster: odds and a fingerprint of what they came from}. A source with nothing usable is left out."""
+    out, source = {}, fed_inputs.load_model_source(conn)
+    if source is not None:
+        out.update(fed_model.forecast(source, fed_inputs.load_decisions(conn), decision, fed_inputs.fed_day(now)))
+    view = fed_inputs.load_view(conn, now, history_days=7)
+    used = {FUTURES: f"close of {view.futures_date}", KALSHI: f"captured {view.kalshi_time}"}
+    for name, when in used.items():
+        if name in view.odds.get(decision, {}):
+            odds = view.odds[decision][name]
+            out[name] = {"odds": {o: float(odds[o]) for o in OUTCOMES}, "input_hash": fed_model.fingerprint(when, odds, view.quotes.get(decision))}
+    return out
+
+
+def log_forecasts(conn, now: pd.Timestamp | None = None) -> tuple[int, list[str]]:
+    """Save the forecasts due today (30, 7 and 1 days before a decision). One whose day has passed is recorded as missed, never
+    made up afterwards. Days before this job first ran don't count as missed."""
+    now = now or pd.Timestamp.now(tz="UTC")
+    today, began = fed_inputs.fed_day(now), fed_inputs.fed_day(pd.Timestamp(store.first_run(conn, "forecasts") or now))
+    saved = set(store.read_forecasts(conn)[["event_key", "horizon", "model_name"]].itertuples(index=False, name=None))
+    added, failed = 0, []
+    for decision in scheduled_decisions():
+        for horizon in config.FORECAST_HORIZONS:
+            due, key = decision - pd.Timedelta(days=horizon), kalshi.event_key(decision)
+            waiting = [name for name in FORECASTERS if (key, str(horizon), name) not in saved]
+            if not waiting or not began <= due <= today:
+                continue
+            made, version = (_todays_odds(conn, decision, now), _code_version()) if due == today else ({}, "")
+            for name in waiting:
+                if name in made:
+                    store.save_forecast(conn, key, horizon, name, odds=made[name]["odds"], model_version=version, input_hash=made[name]["input_hash"])
+                    added += 1
+                elif due < today:
+                    store.save_forecast(conn, key, horizon, name, odds=None)
+                    added += 1
+                else:
+                    failed.append(f"{name}: no usable odds for {key}, {horizon} days ahead")
+    return added, failed
+
+
+def record_outcomes(conn) -> tuple[int, list[str]]:
+    """What the Fed did at each decision we have forecasts for, once FRED shows the target for the day after."""
+    wanted = set(store.read_forecasts(conn)["event_key"]) - set(store.read_outcomes(conn))
+    added = 0
+    for d in fed_inputs.load_decisions(conn).itertuples():
+        key = kalshi.event_key(d.decision_date)
+        if d.scheduled and key in wanted:
+            store.save_outcome(conn, key, OUTCOMES[fed_model.outcome_index(d.target_upper_before, d.target_upper_after)], "FRED DFEDTARU")
+            added += 1
+    return added, []
+
+
 def run_job(conn, job: str, collect_rows) -> bool:
     """Run one source as its own job, so a failure doesn't touch the others. True if all went well."""
     run = store.start_job(conn, job)
@@ -148,7 +229,8 @@ def main() -> int:
         store.finish_job(conn, run, status, message)
         print(f"{status}: {message}")
         others_ok = [run_job(conn, "futures", collect_futures), run_job(conn, "kalshi", collect_kalshi),
-                     run_job(conn, "vintages", collect_vintages)]
+                     run_job(conn, "vintages", collect_vintages), run_job(conn, "stocks", collect_stocks),
+                     run_job(conn, "outcomes", record_outcomes), run_job(conn, "forecasts", log_forecasts)]
 
         if backup_dir is not None:
             run = store.start_job(conn, "backup")

@@ -27,9 +27,12 @@ Five tabs, plus a readout strip, optional AI interpretation, Macro Drivers headl
 - **Fiscal** — deficit % GDP, debt-to-GDP (held by the public), interest payments % GDP.
 - **Scenarios** — reads a private archive on your own computer (see [SCHEDULE.md](SCHEDULE.md)):
   - **Macro State** — Expansion, Overheating, Slowdown or Stagflation, from growth and core inflation against all history known at the time. This says what kind of economy it is; the Market Risk Level says how stressed markets are.
-  - **Fed Odds** — odds of each Fed decision from Fed funds futures and Kalshi.
+  - **Fed Odds** — odds of each Fed decision from Fed funds futures, Kalshi, and a model that uses only the economy and stocks (next decision only).
+  - **Gaps** — where that model and Kalshi differ by more than trading costs. Labeled "Unproven: track only" until the model has beaten Kalshi over at least 24 live meetings.
   - **Stress Tests** — what your positions (or a reference basket) might gain or lose in the scenarios in [scenarios.yaml](scenarios.yaml), in three past crashes, and over 10,000 simulated quarters.
   - **Historical Analogs** — the 20 past months most like today, what followed, and a backtest of whether that predicts anything.
+  - **Scorecard and Data Health** — saved forecasts and how they scored, the Fed model's backtest, and any stale data.
+  - With AI interpretation on, a short explanation of the tab. Any number that isn't in the data gets the text rejected.
 
 ## Setup
 

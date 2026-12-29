@@ -6,6 +6,7 @@ not be republished. `observations` only ever grows: a revised value is a new row
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ import pandas as pd
 import config
 
 DB_NAME = "macro.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BACKUP_EVERY = timedelta(days=7)
 BACKUPS_KEPT = 8
 
@@ -43,6 +44,20 @@ CREATE TABLE outcomes (event_key TEXT NOT NULL, resolved_at TEXT NOT NULL, outco
 CREATE TABLE job_runs (
     job TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL, message TEXT
 );
+"""
+
+# Version 2: a saved forecast or outcome can never be changed, removed or saved twice
+_VERSION_2 = """
+CREATE UNIQUE INDEX forecasts_once ON forecasts (event_key, horizon, model_name);
+CREATE UNIQUE INDEX outcomes_once ON outcomes (event_key);
+CREATE TRIGGER forecasts_no_update BEFORE UPDATE ON forecasts
+    BEGIN SELECT RAISE(ABORT, 'forecasts are never edited'); END;
+CREATE TRIGGER forecasts_no_delete BEFORE DELETE ON forecasts
+    BEGIN SELECT RAISE(ABORT, 'forecasts are never deleted'); END;
+CREATE TRIGGER outcomes_no_update BEFORE UPDATE ON outcomes
+    BEGIN SELECT RAISE(ABORT, 'outcomes are never edited'); END;
+CREATE TRIGGER outcomes_no_delete BEFORE DELETE ON outcomes
+    BEGIN SELECT RAISE(ABORT, 'outcomes are never deleted'); END;
 """
 
 
@@ -76,9 +91,10 @@ def connect(folder: Path) -> sqlite3.Connection:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
                 raise RuntimeError(f"{DB_NAME} has schema {version}; this code knows up to {SCHEMA_VERSION}. Update the code")
-            if version == 0:
-                for statement in _statements(_SCHEMA):
-                    conn.execute(statement)
+            if version < SCHEMA_VERSION:
+                for script in (_SCHEMA, _VERSION_2)[version:]:
+                    for statement in _statements(script):
+                        conn.execute(statement)
                 conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     except BaseException:
         conn.close()
@@ -171,6 +187,45 @@ def read_daily_quotes(conn: sqlite3.Connection, source: str, since: str) -> dict
     return {pd.Timestamp(t): pd.read_sql_query(
         "SELECT instrument, event_key, bid, ask, last, volume, raw_json FROM market_quotes "
         "WHERE source = ? AND captured_at = ?", conn, params=(source, t)) for t in last}
+
+
+def save_forecast(conn: sqlite3.Connection, event_key: str, horizon: int, model_name: str, *, odds: dict | None, model_version: str = "",
+                  input_hash: str = "") -> None:
+    """Record a forecast once. odds=None records that it was missed."""
+    conn.execute("INSERT INTO forecasts (created_at, event_key, horizon, model_name, model_version, input_hash, probs_json, status) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (utc_now(), event_key, str(horizon), model_name, model_version, input_hash, None if odds is None else json.dumps(odds),
+                  "missed" if odds is None else "ok"))
+
+
+def read_forecasts(conn: sqlite3.Connection) -> pd.DataFrame:
+    return pd.read_sql_query("SELECT created_at, event_key, horizon, model_name, model_version, input_hash, probs_json, status "
+                             "FROM forecasts ORDER BY id", conn)
+
+
+def save_outcome(conn: sqlite3.Connection, event_key: str, outcome: str, source: str) -> None:
+    conn.execute("INSERT INTO outcomes VALUES (?, ?, ?, ?)", (event_key, utc_now(), outcome, source))
+
+
+def read_outcomes(conn: sqlite3.Connection) -> dict[str, str]:
+    return dict(conn.execute("SELECT event_key, outcome FROM outcomes"))
+
+
+def first_run(conn: sqlite3.Connection, job: str) -> str | None:
+    """When a job first started (UTC)."""
+    return conn.execute("SELECT MIN(started_at) FROM job_runs WHERE job = ?", (job,)).fetchone()[0]
+
+
+def last_runs(conn: sqlite3.Connection) -> pd.DataFrame:
+    """The latest run of each job."""
+    return pd.read_sql_query("SELECT job, started_at, status, message FROM job_runs WHERE rowid IN "
+                             "(SELECT MAX(rowid) FROM job_runs GROUP BY job) ORDER BY job", conn)
+
+
+def recent_dates(conn: sqlite3.Connection, series_id: str, count: int = 13) -> pd.DatetimeIndex:
+    """The latest dates stored for a series, oldest first."""
+    rows = conn.execute("SELECT DISTINCT obs_date FROM observations WHERE series_id = ? ORDER BY obs_date DESC LIMIT ?", (series_id, count))
+    return pd.DatetimeIndex([d for d, in rows][::-1])
 
 
 def start_job(conn: sqlite3.Connection, job: str) -> int:

@@ -9,7 +9,7 @@ import pytest
 import config
 import data.fred_data as fred_data
 from data import store
-from fakes import FRED_SERIES, FakeFred, fake_vintages, fed_futures, kalshi_markets
+from fakes import FRED_SERIES, FakeFred, fake_vintages, fed_futures, index_history, kalshi_markets
 from scripts import collect
 
 
@@ -33,6 +33,8 @@ def job(fake_fred, monkeypatch, tmp_path):
     monkeypatch.setattr(collect, "fetch_fed_futures", lambda today: fed_futures(today))
     monkeypatch.setattr(collect.kalshi, "fetch_markets", kalshi_markets)
     monkeypatch.setattr(collect, "fetch_vintages", fake_vintages)
+    monkeypatch.setattr(collect, "fetch_index_history", index_history)
+    monkeypatch.setattr(collect, "scheduled_decisions", lambda: pd.DatetimeIndex([]))  # so no forecast is ever due on the day the tests run
     monkeypatch.setitem(FRED_SERIES, "CBBTCUSD", ("D", lambda n: np.linspace(300, 90000, n)))
     return tmp_path
 
@@ -112,6 +114,9 @@ def test_every_fred_series_in_config_is_collected():
     assert all(re.fullmatch(r"[A-Z0-9]+", sid) for sid in ids)
 
 
+JOBS = ("futures", "kalshi", "vintages", "stocks", "outcomes", "forecasts")
+
+
 def test_second_run_adds_nothing(job):
     assert collect.main() == 0
     count = rows(job, "SELECT COUNT(*) FROM observations")
@@ -119,8 +124,10 @@ def test_second_run_adds_nothing(job):
     assert collect.main() == 0
     assert rows(job, "SELECT COUNT(*) FROM observations") == count
     runs = rows(job, "SELECT job, status, message FROM job_runs ORDER BY rowid")
-    assert [r[:2] for r in runs] == [(j, "ok") for j in ("collect", "futures", "kalshi", "vintages", "backup")] * 2
-    assert runs[5][2].startswith("0 rows added") and runs[6][2] == runs[8][2] == "0 rows added" and runs[9][2] == "not due"
+    assert [r[:2] for r in runs] == [(j, "ok") for j in ("collect", *JOBS, "backup")] * 2
+    second = {name: message for name, _status, message in runs[8:]}
+    assert second["collect"].startswith("0 rows added") and second["backup"] == "not due"
+    assert all(second[name] == "0 rows added" for name in JOBS if name != "kalshi")
     assert len(list((job / "backup").iterdir())) == 1
 
 
@@ -150,7 +157,7 @@ def test_each_quote_source_survives_the_other_failing(job, monkeypatch):
     monkeypatch.setattr(collect.kalshi, "fetch_markets", down)
     assert collect.main() == 1
     assert rows(job, "SELECT COUNT(*) FROM market_quotes") == [(80,)]
-    assert len(rows(job, "SELECT DISTINCT series_id FROM observations WHERE source = 'yahoo'")) == 13
+    assert len(rows(job, "SELECT DISTINCT series_id FROM observations WHERE series_id LIKE 'ZQ%'")) == 13
     assert [s for s, in rows(job, "SELECT status FROM job_runs WHERE job IN ('futures', 'kalshi') ORDER BY rowid")] == [
         "failed", "ok", "ok", "partial"]
 
@@ -168,7 +175,7 @@ def test_failed_vintage_download_keeps_the_old_copy_and_hides_the_key(job, monke
     assert collect.main() == 1
     (message,), = rows(job, "SELECT message FROM job_runs WHERE job = 'vintages' AND status = 'partial'")
     assert "UNRATE" in message and "PERMIT: ValueError: only 2 vintage rows, down from 4" in message and "s3cret" not in message
-    assert rows(job, "SELECT COUNT(*), COUNT(DISTINCT series_id) FROM vintages") == [(28, 7)]
+    assert rows(job, "SELECT COUNT(*), COUNT(DISTINCT series_id) FROM vintages") == [(32, 8)]
 
 
 def test_unreadable_rule_or_price_is_reported_not_saved(job, monkeypatch):

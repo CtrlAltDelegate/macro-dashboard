@@ -21,6 +21,9 @@ _FRAMES = {
 }
 _SERIES = {"btc": config.FRED_BTC, "real_yield": config.FRED_REAL_YIELD}
 
+# (usual days between readings up to, days without a new one that count as stale)
+STALE_DAYS = ((4, 10), (10, 21), (35, 100), (100, 230), (float("inf"), 800))
+
 
 def range_problem(series_id: str, series: pd.Series | None) -> str | None:
     """What is wrong with the series' scale, in words; None if every value is within its limits."""
@@ -32,6 +35,16 @@ def range_problem(series_id: str, series: pd.Series | None) -> str | None:
     if bad.empty:
         return None
     return f"{series_id} was {bad.iloc[-1]:,.6g} on {bad.index[-1]:%Y-%m-%d} (expected {low:,g} to {high:,g}, {unit})"
+
+
+def is_stale(dates: pd.DatetimeIndex, today: pd.Timestamp) -> bool:
+    """True if a series has gone quiet for longer than its usual gap between readings plus a normal release delay allows. FRED dates
+    monthly, quarterly and yearly readings at the start of the period. dates: its recent reading dates, oldest first."""
+    if not len(dates):
+        return True
+    gap = pd.Series(dates).diff().dt.days.median() if len(dates) > 1 else 1
+    limit = next(days for usual, days in STALE_DAYS if not gap > usual)
+    return (today - dates[-1]).days > limit
 
 
 def screen(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
