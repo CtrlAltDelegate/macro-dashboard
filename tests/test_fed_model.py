@@ -227,8 +227,11 @@ def fill(folder, end):
     for sid, s in inputs(end).items():
         store.add_observations(conn, sid, s, "yahoo" if sid == config.STOCKS else "fred")
         if sid in ("PCEPILFE", "UNRATE", "NROU"):
-            store.replace_vintages(conn, sid, pd.DataFrame({"obs_date": s.index.strftime("%Y-%m-%d"), "value": s.values, "realtime_start": "2026-12-01",
-                                                            "realtime_end": "9999-12-31"}))
+            published = pd.Series(pd.Timestamp("2026-12-01"), index=s.index)
+            if sid != "NROU":  # a month's figure comes out after the month ends; NROU is projected years ahead
+                published = published.clip(lower=pd.Series(s.index + pd.offsets.MonthEnd(0) + pd.Timedelta(days=1), index=s.index))
+            store.replace_vintages(conn, sid, pd.DataFrame({"obs_date": s.index.strftime("%Y-%m-%d"), "value": s.values,
+                                                            "realtime_start": published.dt.strftime("%Y-%m-%d").values, "realtime_end": "9999-12-31"}))
     for ticker, s in fed_futures(end).items():
         store.add_observations(conn, ticker, s, "yahoo")
     days = pd.date_range(end - pd.Timedelta(days=88), end)
@@ -322,6 +325,14 @@ def test_stale_series():
     monthly = pd.date_range("2025-11-01", "2026-11-01", freq="MS")
     assert not is_stale(monthly, today) and is_stale(monthly[:-3], today) and is_stale(monthly[:0], today)
     assert is_stale(pd.bdate_range("2026-11-25", "2026-12-14"), today) and not is_stale(pd.bdate_range("2026-12-01", "2026-12-22"), today)
+
+
+@pytest.mark.parametrize("today", ["2026-12-31", "2027-01-01", "2027-02-01"])
+def test_model_runs_on_the_test_archive_after_the_year_turns(tmp_path, today):
+    conn = fill(tmp_path, pd.Timestamp(today))
+    source, decisions = fed_inputs.load_model_source(conn), fed_inputs.load_decisions(conn)
+    conn.close()
+    assert len(fed_model.build_sample(source, decisions, config.GATE_HORIZON))
 
 
 def test_scenarios_tab_shows_the_model_gaps_and_scorecard(fake_fred, offline_markets, monkeypatch, tmp_path):  # noqa: F811
