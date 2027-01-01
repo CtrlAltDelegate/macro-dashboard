@@ -100,7 +100,8 @@ def test_collect_signals_from_fake_fred(fake_fred):
     assert {"Market Risk Level", "Net Liquidity", "10Y – 2Y", "Sahm Rule", "IG OAS", "VIX", "CPI YoY"} <= labels
     since = pd.Timestamp.today().normalize() - pd.Timedelta(days=30)
     changes = signal_changes(signals, since)
-    assert changes and all(c.as_of > since for c in changes)
+    # Not as_of > since: a monthly or quarterly reading is dated at the start of its period but published later
+    assert changes and all(c.then_as_of <= since and c.as_of > c.then_as_of for c in changes)
 
 
 # ---------- AI payload / prompt
