@@ -27,8 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -38,7 +38,7 @@ jobs:
       # What earlier editions reported: shows only what is new, and stops a second copy. Never blocks the email.
       - name: Restore last edition's readings
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: cache/brief_state.json
           key: brief-state-${{ github.run_id }}-${{ github.run_attempt }}
@@ -58,13 +58,13 @@ jobs:
       - name: Remember this edition's readings
         if: ${{ !inputs.dry_run && hashFiles('cache/brief_state.json') != '' }}
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: cache/brief_state.json
           key: brief-state-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload dry-run output
         if: inputs.dry_run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: brief
           path: exports/brief/
